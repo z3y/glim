@@ -1,5 +1,13 @@
 # [Glim](https://github.com/z3y/glim)
 
+# v0.15.1
+
+- Fixed the lightmapper failing on some GPUs without ray query support https://github.com/z3y/glim/pull/43
+  - Shaders are now compiled in two variants, hardware ray query and software BVH, and the matching one is loaded for the selected device
+- Fixed the Linux library failing to load on older distros with `GLIBC_2.38 not found`
+  - Now built on Ubuntu 22.04, requiring glibc 2.35 or newer
+- Removed clicks from the bake complete sound https://github.com/z3y/glim/pull/41
+
 # v0.15.0
 
 - Added Vulkan Device selection to the lightmapper inspector, saved per machine
