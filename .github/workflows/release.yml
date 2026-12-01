@@ -3,18 +3,35 @@ name: Release
 on:
   workflow_dispatch:
 
+# Deny everything by default; each job opts in to exactly what it needs.
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  SLANG_VERSION: "2026.13.1"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+# All actions are first-party (github.com/actions) and pinned to full commit SHAs.
 jobs:
   build-windows:
     permissions:
       contents: read
-    runs-on: windows-latest
+    runs-on: windows-2025
+    timeout-minutes: 60
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Slang
         run: |
-          curl.exe -L -o slang.zip https://github.com/shader-slang/slang/releases/download/v2026.13.1/slang-2026.13.1-windows-x86_64.zip
+          $ErrorActionPreference = "Stop"
+          curl.exe --fail --location --proto "=https" --tlsv1.2 -o slang.zip "https://github.com/shader-slang/slang/releases/download/v$env:SLANG_VERSION/slang-$env:SLANG_VERSION-windows-x86_64.zip"
 
           $expected = "fa1c9bcab2cdcd3626f7a1e250dd35d606c1b84745b64627f1dd63fca3746a70"
           $actual = (Get-FileHash slang.zip -Algorithm SHA256).Hash.ToLower()
@@ -27,31 +44,54 @@ jobs:
           "$env:RUNNER_TEMP\slang\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           Remove-Item slang.zip
 
+      - name: Rust version
+        id: rust
+        shell: bash
+        run: echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-windows-${{ steps.rust.outputs.version }}-slang${{ env.SLANG_VERSION }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-windows-${{ steps.rust.outputs.version }}-slang${{ env.SLANG_VERSION }}-
+
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Upload DLL
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
           path: target/release/glim.dll
+          if-no-files-found: error
+          retention-days: 7
 
   build-linux:
     permissions:
       contents: read
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwayland-dev libxi-dev libxinerama-dev libxkbcommon-dev libxrandr-dev libxcursor-dev
+          sudo apt-get install -y --no-install-recommends libwayland-dev libxi-dev libxinerama-dev libxkbcommon-dev libxrandr-dev libxcursor-dev
 
       - name: Install Slang
         run: |
-          curl -sSL -o slang.tar.gz https://github.com/shader-slang/slang/releases/download/v2026.13.1/slang-2026.13.1-linux-x86_64.tar.gz
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o slang.tar.gz \
+            "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-x86_64.tar.gz"
 
           EXPECTED="c1ed948af94c6fd2034cc0f82f6892b8b287d5362939758cb4955676f26d893e"
           echo "$EXPECTED  slang.tar.gz" | sha256sum -c -
@@ -59,68 +99,118 @@ jobs:
           sudo tar --no-same-owner -xzf slang.tar.gz -C /usr/local
           rm slang.tar.gz
 
+      - name: Rust version
+        id: rust
+        run: echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-linux-${{ steps.rust.outputs.version }}-slang${{ env.SLANG_VERSION }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-linux-${{ steps.rust.outputs.version }}-slang${{ env.SLANG_VERSION }}-
+
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Upload SO
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
           path: target/release/libglim.so
+          if-no-files-found: error
+          retention-days: 7
 
   release:
-    permissions:
-      contents: write
     needs:
       - build-windows
       - build-linux
-
+    permissions:
+      contents: write      # create the draft release
+      id-token: write      # sign the provenance attestation
+      attestations: write  # store the provenance attestation
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Download Windows artifact
-        uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: windows
-          path: build/windows
+          persist-credentials: false
 
-      - name: Download Linux artifact
-        uses: actions/download-artifact@v8
+      - name: Download artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux
-          path: build/linux
+          path: build
 
       - name: Read package.json
         id: package
         run: |
+          set -euo pipefail
           NAME=$(jq -r '.name' unity/package.json)
           VERSION=$(jq -r '.version' unity/package.json)
+
+          # Validate before these values reach shell commands or filenames.
+          [[ "$NAME" =~ ^[a-z0-9._-]+$ ]] || { echo "::error::Invalid package name: $NAME"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] || { echo "::error::Invalid version: $VERSION"; exit 1; }
 
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+      - name: Check tag is unused
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Lists drafts too; any API failure aborts instead of being read as "tag is free".
+          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')
+          if grep -qxF "$TAG" <<< "$tags"; then
+            echo "::error::Release $TAG already exists (possibly as a draft)"
+            exit 1
+          fi
+
       - name: Copy libraries
         run: |
+          set -euo pipefail
           cp build/windows/glim.dll unity/Editor/glim.dll
           cp build/linux/libglim.so unity/Editor/glim.so
 
       - name: Create zip
+        id: zip
+        env:
+          NAME: ${{ steps.package.outputs.name }}
+          VERSION: ${{ steps.package.outputs.version }}
         run: |
-          ZIP_NAME="${{ steps.package.outputs.name }}-${{ steps.package.outputs.version }}.zip"
+          set -euo pipefail
+          ZIP_NAME="${NAME}-${VERSION}.zip"
 
-          cd unity
-          zip -r "../$ZIP_NAME" .
+          (cd unity && zip -r -X "../$ZIP_NAME" .)
+          sha256sum "$ZIP_NAME" > "$ZIP_NAME.sha256"
+          cat "$ZIP_NAME.sha256"
 
-          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ steps.zip.outputs.zip_name }}
+            unity/Editor/glim.dll
+            unity/Editor/glim.so
 
       - name: Create Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.package.outputs.version }}
+          ZIP_NAME: ${{ steps.zip.outputs.zip_name }}
         run: |
-          gh release create \
+          gh release create "$TAG" \
+            "$ZIP_NAME" \
+            "$ZIP_NAME.sha256" \
             --draft \
-            "v${{ steps.package.outputs.version }}" \
-            "${{ env.ZIP_NAME }}" \
-            --title "v${{ steps.package.outputs.version }}"
+            --target "$GITHUB_SHA" \
+            --title "$TAG"
