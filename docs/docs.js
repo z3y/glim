@@ -153,7 +153,7 @@ function render() {
   main.querySelectorAll("img").forEach(img => {
     const cap = () => img.style.width = Math.min(img.naturalWidth / devicePixelRatio, img.naturalWidth) + "px";
     img.complete ? cap() : img.addEventListener("load", cap);
-    if (img.alt) img.insertAdjacentHTML("afterend", `<span class="img-caption">${esc(img.alt)}</span>`);
+    if (img.alt) img.insertAdjacentHTML("beforebegin", `<span class="img-caption">${esc(img.alt)}</span>`);
   });
 
   main.addEventListener("click", e => {

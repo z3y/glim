@@ -156,7 +156,7 @@ img {
 main img { cursor: zoom-in; }
 .img-caption {
   display: block;
-  margin-top: .4em;
+  margin-bottom: .4em;
   font-size: .95em;
   color: var(--muted);
 }

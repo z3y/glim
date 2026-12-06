@@ -74,6 +74,8 @@ Setting a sample count to `0` skips that stage. For example, Direct Emission Sam
 | Anti Aliasing | On | Jitters barycentrics inside a triangle per sample. |
 | Leak Detection | On | Moves the starting ray positions of texels that can hit back faces, to prevent leaks. This also disables anti aliasing for those moved texels. Certain scenes can look better with this disabled, however it would require a higher quality lightmap texture format (such as RGB9e5 32 bit Shared Exponent Float) to hide block compression artifacts in such contrasty areas. |
 
+![Leak Detection off (left) and on (right)](images/leak-detection.png)
+
 ## Light Probes
 
 | Setting | Default | Description |

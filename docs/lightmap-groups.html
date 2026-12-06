@@ -52,6 +52,9 @@ Individual renderers can override Scale Offset or Split Charts with the `Glim Re
 | Fix Seams | On | Stitches lightmap seams with a least squares solver, for renderers with Stitch Seams enabled. Seams between different meshes in the same group are stitched too, which helps scenes built from modular assets. High contrast seams are skipped. |
 | Dilate | On | Extends texels outward into the empty space around charts, so texture filtering doesn't sample black at chart edges. |
 
+
+![Fix Seams off (left) and on (right)](images/fix-seams.png)
+
 ## Discard
 
 A discarded group is only used during the bake and not saved afterwards, so it takes up no space in the final scene. Its renderers still contribute to the lighting: they block light, bounce it and emit it. At runtime they use light probes or light volumes instead of a lightmap.
