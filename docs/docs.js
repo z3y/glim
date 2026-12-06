@@ -4,6 +4,15 @@
 // **bold**, *italic*, ~~strike~~, links, images, blockquotes, tables, ---, raw HTML lines.
 // Load with <script src="docs.js" defer>, so the page is fully parsed when it runs.
 
+// Top bar: site name and links on the right.
+const SITE = "Glim";
+const LINKS = [
+  ["VPM Listing", "https://z3y.github.io/vpm-package-listing/"],
+  ["Releases", "https://github.com/z3y/glim/releases"],
+  ["Discord", "https://discord.gg/bw46tKgRFT"],
+  ["GitHub", "https://github.com/z3y/glim"],
+];
+
 // Sidebar pages: [file, title]. Add a line here when you add a page.
 const PAGES = [
   ["index.html", "Home"],
@@ -122,6 +131,18 @@ function render() {
     `<li><a href="${f}"${f === here ? ' class="active"' : ""}>${t}</a></li>`).join("") + "</ul>"
     + (toc ? `<ul class="toc">${toc}</ul>` : "");
 
+  const GITHUB_ICON = '<svg viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>';
+  const header = document.createElement("header");
+  header.innerHTML = `<a class="brand" href="index.html">${SITE}</a><div class="links">` + LINKS.map(([t, u]) =>
+    t === "GitHub" ? `<a class="icon" href="${u}" title="GitHub">${GITHUB_ICON}</a>` : `<a href="${u}">${t}</a>`).join("") + "</div>";
+
+  // hide the top bar when scrolling down, show it again when scrolling up
+  let lastY = scrollY;
+  addEventListener("scroll", () => {
+    document.body.classList.toggle("bar-hidden", scrollY > lastY && scrollY > 80);
+    lastY = scrollY;
+  }, { passive: true });
+
   main.addEventListener("click", async e => {
     const btn = e.target.closest(".copy");
     if (!btn) return;
@@ -131,7 +152,7 @@ function render() {
     setTimeout(() => { btn.textContent = "Copy"; btn.classList.remove("done"); }, 1500);
   });
 
-  document.body.prepend(nav, main);
+  document.body.prepend(header, nav, main);
   if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
 }
 

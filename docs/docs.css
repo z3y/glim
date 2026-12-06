@@ -13,6 +13,7 @@
   --radius: 12px;
   --nav-w: 240px;
   --content-w: 840px;
+  --bar-h: 56px;
   --shadow: 0 1px 2px rgb(0 0 0 / .04), 0 4px 16px rgb(0 0 0 / .04);
   color-scheme: light dark;
 }
@@ -33,7 +34,7 @@
 }
 
 * { box-sizing: border-box; }
-html { scroll-padding-top: 1.5rem; scroll-behavior: smooth; }
+html { scroll-padding-top: calc(var(--bar-h) + 1.5rem); scroll-behavior: smooth; }
 body {
   margin: 0;
   background: var(--bg);
@@ -46,14 +47,38 @@ body {
 /* raw markdown shown if JS is off */
 script[type="text/markdown"] { display: block; white-space: pre-wrap; font-family: ui-monospace, monospace; padding: 2rem; max-width: 900px; }
 
+/* ---------- top bar ---------- */
+header {
+  position: fixed; inset: 0 0 auto; z-index: 10;
+  height: var(--bar-h);
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 1.5rem;
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border);
+  transition: transform .25s ease;
+}
+.bar-hidden header { transform: translateY(-100%); }
+header a { color: var(--muted); text-decoration: none; font-size: 14.5px; font-weight: 550; transition: color .15s; }
+header a:hover { color: var(--fg); }
+header .brand { display: flex; align-items: center; gap: .55rem; color: var(--fg); font-size: 1.1rem; font-weight: 700; letter-spacing: -.01em; }
+header .brand::before {
+  content: ""; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 12px var(--accent);
+}
+header .links { display: flex; align-items: center; gap: 1.4rem; }
+header .icon { display: flex; }
+
 /* ---------- sidebar ---------- */
 nav {
   position: fixed;
-  top: 3.5rem;
+  top: calc(var(--bar-h) + 3.5rem);
+  transition: top .25s ease;
   /* sits right beside the centered content, but never off-screen */
   left: max(1.5rem, calc((100vw - var(--content-w)) / 2 - 3rem - var(--nav-w)));
   width: var(--nav-w);
-  max-height: calc(100vh - 5rem);
+  max-height: calc(100vh - var(--bar-h) - 5rem);
   overflow-y: auto;
   padding: 1.25rem 1rem;
   background: var(--surface);
@@ -62,6 +87,7 @@ nav {
   box-shadow: var(--shadow);
   font-size: 14.5px;
 }
+body.bar-hidden nav { top: 3.5rem; max-height: calc(100vh - 5rem); }
 nav ul { list-style: none; margin: 0 0 1.25rem; padding: 0; }
 nav li { margin: 2px 0; }
 nav a {
@@ -91,10 +117,11 @@ main {
   max-width: calc(var(--content-w) + 6rem);
   /* centered on the screen, but pushed right if the floating nav would overlap */
   margin-left: max(calc(var(--nav-w) + 3rem), calc((100vw - var(--content-w)) / 2 - 3rem));
-  padding: 3.5rem 3rem 6rem;
+  padding: calc(var(--bar-h) + 3.5rem) 3rem 6rem;
 }
 @media (max-width: 860px) {
-  nav { position: static; width: auto; max-height: none; margin: 1rem; padding: .75rem; }
+  header { padding: 0 1rem; }
+  nav { position: static; width: auto; max-height: none; margin: calc(var(--bar-h) + 1rem) 1rem 1rem; padding: .75rem; }
   nav .pages { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; }
   nav .toc { display: none; }
   main { margin-left: 0; padding: 1.5rem 1.25rem 4rem; }
