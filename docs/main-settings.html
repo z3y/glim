@@ -39,14 +39,14 @@ The Scene view post processing (bloom, tonemapping, color grading) and ambient o
 
 ### Mixed Mode
 
-- **Baked Indirect**: only indirect light from Mixed lights is baked. Direct light and shadows stay real time.
+- **Baked Indirect**: only indirect light from Mixed lights is baked. Direct light and shadows stay realtime.
 - **Shadowmask**: also bakes the shadows of Mixed lights into a shadowmask texture and light probe occlusion.
 
 ### Light Falloff
 
 Distance falloff mode for point and spot lights.
 
-When using Mixed lights, this falloff should match real time lights for the current render pipeline (Auto). Otherwise you can change it freely.
+When using Mixed lights, this falloff should match realtime lights for the current render pipeline (Auto). Otherwise you can change it freely.
 
 - **Auto**: picks the mode from the active render pipeline. Inverse Square when a render pipeline asset (URP) is assigned, Legacy BIRP when using the Built-In pipeline.
 - **Inverse Square**: physically based `1 / d²` falloff, as used by URP. Intensity drops with the square of distance. Range only acts as a smooth cutoff near the edge, so it doesn't change how bright the light looks.
@@ -125,5 +125,5 @@ Any material that is not inside bounds of a Reflection Probe samples this textur
 
 > **Lightmaps look wrong:** if lightmaps have incorrect import settings, for example they look wrong on Android, press **Clear** and bake again. This was previously caused by an [issue](https://github.com/z3y/glim/issues/34) that was solved.
 
-> **Bakery:** if the scene contains Bakery's hidden `!ftraceLightmaps` GameObject, Glim asks to remove it, because Bakery tries to set its own lightmaps and conflicts with both Glim and Unity's lightmapper. Bakery creates it just by having its Render Lightmap window open, even if its not currently active in another tab, so close that window first.
+> **Bakery:** if the scene contains Bakery's hidden `!ftraceLightmaps` GameObject, Glim asks to remove it, because Bakery tries to set its own lightmaps and conflicts with both Glim and Unity's lightmapper. Bakery creates it just by having its Render Lightmap window open, even if it's not currently active in another tab, so close that window first.
 </script>

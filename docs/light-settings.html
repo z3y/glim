@@ -10,11 +10,11 @@
 
 The lightmapper uses regular Unity `Light` components for baking.
 Supported types are Directional, Point, Spot, Rectangle and Disc.
-Point and spot light falloff is set with [Light Falloff](lightmapper-settings.html#light-falloff) on the lightmapper.
+Point and spot light falloff is set with [Light Falloff](main-settings.html#light-falloff) on the lightmapper.
 
 ## Shadows and Radius
 
-Both **Soft** or **Hard** cast baked shadows the same way.
+Both **Soft** and **Hard** cast baked shadows the same way.
 The softness only comes from the light's shadow radius (point and spot lights) or shadow angle (directional lights).
 
 - **Shadow radius** is in meters: the radius of the light's emitting sphere.
@@ -29,18 +29,18 @@ This is different from the Built-In Render Pipeline in two ways:
 - Unity uses only the alpha channel as a grayscale mask.
 - Spot lights always use a default cookie texture with the spot cone falloff baked in.
 
-If you would like to be able to sample the alpha instead make a feature request.
+If you would like to be able to sample the alpha instead, make a feature request.
 The behavior otherwise matches how URP realtime light cookies work.
 
 ## Indirect Intensity
 
-Indirect intensity per light is not supported and its always treated as 1.
+Indirect intensity per light is not supported and it's always treated as 1.
 This is not quite possible to implement in a lightmapper that caches direct light in order to create higher quality lightmaps.
 It's only possible to have a single global indirect intensity slider set on the Glim Lightmapper component.
 
 ## Shadowmask
 
-In [Shadowmask](lightmapper-settings.html#mixed-mode) mode, each Mixed light gets one of the 4 shadowmask channels (RGBA).
+In [Shadowmask](main-settings.html#mixed-mode) mode, each Mixed light gets one of the 4 shadowmask channels (RGBA).
 Lights whose ranges overlap get different channels when possible, so at most 4 Mixed lights should overlap each other.
 A light that can't get a free channel isn't included in the shadowmask.
 
