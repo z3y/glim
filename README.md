@@ -3,30 +3,38 @@
 A GPU accelerated lightmapper for Unity, powered by Vulkan.
 Easy to use, lightweight (only ~1MB) and fast.
 
+## Documentation
+
+Every feature and frequently asked questions are documented:
+
+https://z3y.github.io/glim
+
 ## Features
 
 - Nvidia, AMD, Intel GPUs
 - Windows, Linux, [macOS](https://github.com/z3y/glim/issues/30)
 - Hardware Ray-Tracing with [VK_KHR_ray_query](https://vulkan.gpuinfo.org/listdevicescoverage.php?extension=VK_KHR_ray_query)
 - Software Ray-Tracing with [CWBVHs](https://research.nvidia.com/publication/2017-07_efficient-incoherent-ray-traversal-gpus-through-compressed-wide-bvhs)
-- Realtime path-traced preview window
+- Realtime path-traced [Preview](https://z3y.github.io/glim/docs/preview.html)
 - Non-Directional, Dominant Direction and Monochromatic L1 SH Lightmaps
 - Multisampling and Anti-Aliasing
 - Unity BIRP and URP
 - Directional, Point, Spot, Rectangle and Disc Lights
 - RGB Light Cookies
 - Emissive Materials with Multiple Importance Sampling
-- Light Tree
-- Semi-transparent shadows and colored transmission for alpha blended materials
-- Alpha tested (cutout) materials
-- UV Packing with hole filling and split charts mode
+- [Light Tree](https://z3y.github.io/glim/docs/technical-details.html#light-tree)
+- [Semi-transparent shadows and Transmission](https://z3y.github.io/glim/additional-renderer-settings.html#transmission) for alpha blended materials
+- Alpha tested (Cutout) materials
+- [UV Packing](https://z3y.github.io/glim/lightmap-groups.html#packing-type) with hole filling and split charts mode
 - Open Image Denoise 2.0
-- Seam stitching with a least squares solver
+- [Seam Stitching](https://z3y.github.io/glim/lightmap-groups.html#post-processing) with a least squares solver
 - L2 SH Light Probe Baking
 - [VRC Light Volumes](https://github.com/REDSIM/VRCLightVolumes)
 - Mixed Lights Baked Indirect and Shadowmask mode
 - Ambient Occlusion
-- Lightmap Groups
+- [Lightmap Groups](https://z3y.github.io/glim/lightmap-groups.html)
+- [Additional Light Settings](https://z3y.github.io/glim/additional-light-settings.html)
+- [Additional Renderer Settings](https://z3y.github.io/glim/additional-renderer-settings.html)
 
 ## Support
 
@@ -77,7 +85,7 @@ Make sure to also read [Updating](#updating) ⚠️
 - `brew install open-image-denoise`
 
 ### Baking
-  
+ 
 - Make sure to setup the denoiser first (otherwise denoising will be skipped)
 - Setup the scene (mark GameObjects as static, generate lightmap uvs etc.)
 - The lightmapper uses regular Unity light components, make sure to set them to baked
@@ -88,35 +96,6 @@ Make sure to also read [Updating](#updating) ⚠️
 
 - Make sure to close Unity first before updating to unload all currently loaded assemblies.
 - Import the new package.
-
-### Lightmap Groups
-
- - By default one lightmap texture is baked containing the entire scene
- - To create multiple lightmaps add a `Lightmap Group Selector` component to a game object
- - Right click, `Create > Lightmap Group (Glim)` asset and assign it to the selector component
- - All the child GameObjects will be packed into that group
-
-### Additional Light Settings
-
-For additional settings for baking you can add a `GlimAdditionalLightSettings` component to a `Light`
-
-- Exposes the inner angle for spot lights and draws a gizmo for the Built-In render pipeline
-- Adds an Area (Rectangle) Light option for a cookie texture
-
-### Renderer Settings
-
-For per object bake settings you can add a `GlimRendererSettings` component to a `MeshRenderer`.
-It's editor only and doesn't change the materials, it only affects the bake.
-
-- **Double Sided GI**: override the material Double Sided Global Illumination option (Material, On, Off)
-- **Emission Multiplier**: scale the baked emission of this renderer, 0 removes it as a light source
-- **Transmission**: how much light passes through the opaque part of alpha blended (Transparent) materials, tinted by their albedo. 0 only reduces shadows by the alpha, 1 gives colored shadows like tinted glass
-
-### Transparency
-
-- Alpha blended (Transparent) materials cast partial shadows based on their alpha, instead of fully blocking or not blocking light
-- Alpha tested (Cutout) materials use the material cutoff
-- The alpha is read from the albedo texture alpha channel multiplied with the material color alpha
 
 ## Screenshots
 
@@ -136,7 +115,7 @@ It's editor only and doesn't change the materials, it only affects the bake.
 
 ## AI Disclosure
 
-AI tools were used to assist with parts of the development process. 
+AI tools were used to assist with parts of the development process, however most of the code is still human written. 
 AI Generated PRs are accepted, as long as they're reasonable to review.
 
 ## Building
