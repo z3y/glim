@@ -140,13 +140,6 @@ function render() {
   header.innerHTML = `<a class="brand" href="index.html">${SITE}</a><div class="links">` + LINKS.map(([t, u]) =>
     t === "GitHub" ? `<a class="icon" href="${u}" title="GitHub">${GITHUB_ICON}</a>` : `<a href="${u}">${t}</a>`).join("") + "</div>";
 
-  // hide the top bar when scrolling down, show it again when scrolling up
-  let lastY = scrollY;
-  addEventListener("scroll", () => {
-    document.body.classList.toggle("bar-hidden", scrollY > lastY && scrollY > 80);
-    lastY = scrollY;
-  }, { passive: true });
-
   main.addEventListener("click", async e => {
     const btn = e.target.closest(".copy");
     if (!btn) return;

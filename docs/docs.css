@@ -56,7 +56,6 @@ header {
   background: color-mix(in srgb, var(--bg) 80%, transparent);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
-  transition: transform .25s ease;
 }
 header a { color: var(--muted); text-decoration: none; font-size: 14.5px; font-weight: 550; transition: color .15s; }
 header a:hover { color: var(--fg); }
@@ -117,7 +116,6 @@ main {
   padding: calc(var(--bar-h) + 3.5rem) 3rem 6rem;
 }
 @media (max-width: 860px) {
-  .bar-hidden header { transform: translateY(-100%); }
   header { padding: 0 1rem; }
   nav { position: static; width: auto; max-height: none; margin: calc(var(--bar-h) + 1rem) 1rem 1rem; padding: .75rem; }
   nav .pages { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; }
