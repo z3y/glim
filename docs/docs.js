@@ -16,10 +16,10 @@ const LINKS = [
 // Sidebar pages: [file, title]. Add a line here when you add a page.
 const PAGES = [
   ["index.html", "Home"],
-  ["settings.html", "Lightmapper Settings"],
-  ["groups.html", "Lightmap Groups"],
-  ["renderer.html", "Renderer Settings"],
-  ["lights.html", "Additional Light Settings"],
+  ["lightmapper-settings.html", "Lightmapper Settings"],
+  ["lightmap-groups.html", "Lightmap Groups"],
+  ["renderer-settings.html", "Renderer Settings"],
+  ["additional-light-settings.html", "Additional Light Settings"],
   ["example.html", "Example Page"],
 ];
 
