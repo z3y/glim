@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Renderer Settings – Glim Docs</title>
+<link rel="stylesheet" href="docs.css">
+<script src="docs.js" defer></script>
+
+<script type="text/markdown">
+# Renderer Settings
+
+Add a `Glim Renderer Settings` component to a `MeshRenderer` to change how that renderer is baked. It's editor only and doesn't change materials, it only affects the bake. Renderers without the component use the defaults below.
+
+## Double Sided GI
+
+Back faces receive and bounce light instead of being treated as black.
+
+- **Material**: uses the Double Sided Global Illumination setting of each material.
+- **On**: always double sided.
+- **Off**: never double sided.
+
+> **Cost:** back faces get their own set of texels during the bake, so their lighting can be cached between bounces like the front faces. Each double sided triangle roughly doubles its texel count, which adds bake time and VRAM. These texels only exist during the bake, the final lightmap is the same size.
+
+## UV Packing
+
+Overrides the lightmap group [Packing Type](groups.html#packing-type) for this renderer, so Scale Offset and Split Charts renderers can share one lightmap. Leave it on **Group** to use the group's packing type. Ignored when the group packing type is None.
+
+## Other
+
+| Setting | Default | Description |
+|:--|:--|:--|
+| Emission Multiplier | `1` | Scales the baked emission of this renderer, on top of the global Emissive Multiplier. Only affects materials with baked emission. `0` removes it as a light source. |
+| Transmission | `0` | How much light passes through the opaque part of alpha blended (Transparent) materials, tinted by their albedo. See below. |
+| Shadow Terminator Fix | On | Fixes jagged shadows near the shadow terminator on low poly meshes with smooth normals. See below. |
+
+**Transmission:** at `0`, shadows are only reduced by the material alpha (`1 - alpha`). At `1`, the covered part transmits the full albedo color, giving colored shadows like tinted glass.
+Alpha tested (Cutout) and opaque materials aren't affected.
+
+**Shadow Terminator Fix:** starts shadow rays from the smooth surface described by the vertex normals instead of the flat triangle.
+Disable it for meshes with bad normals (for example smooth normals across hard corners) if they look worse.
+</script>

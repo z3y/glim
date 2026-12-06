@@ -18,6 +18,7 @@ const PAGES = [
   ["index.html", "Home"],
   ["settings.html", "Lightmapper Settings"],
   ["groups.html", "Lightmap Groups"],
+  ["renderer.html", "Renderer Settings"],
   ["example.html", "Example Page"],
 ];
 
