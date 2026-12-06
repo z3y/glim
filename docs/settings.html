@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lightmapper Settings – Glim Docs</title>
+<link rel="stylesheet" href="docs.css">
+<script src="docs.js" defer></script>
+
+<script type="text/markdown">
+# Settings
+
+Bake settings live on the `Glim Lightmapper` component. It's created on a new `Glim Lightmapper` GameObject the first time you use `Tools > Glim > Bake`, and is tagged `EditorOnly`.
+
+## General
+
+### Lightmap Mode
+
+- **Non-Directional**: bakes a single diffuse lightmap texture.
+- **Dominant Direction**: also bakes a directional lightmap that stores the dominant incoming light direction. This supports normal maps and improves directional lighting.
+- **Mono SH**: bakes two textures (L0 and the monochromatic luminance of L1). This gives higher-quality directional lighting than Dominant Direction, but needs a shader that supports it.
+
+### Mixed Mode
+
+- **Baked Indirect**: only indirect light from Mixed lights is baked. Direct light and shadows stay real time.
+- **Shadowmask**: also bakes the shadows of Mixed lights into a shadowmask texture and light probe occlusion.
+
+### Light Falloff
+
+Distance falloff mode for point and spot lights.
+
+When using Mixed lights, this falloff should match real time lights for the current render pipeline (Auto). Otherwise you can change it freely.
+
+- **Auto**: picks the mode from the active render pipeline. Inverse Square when a render pipeline asset (URP) is assigned, Legacy BIRP when using the Built-In pipeline.
+- **Inverse Square**: physically based `1 / d²` falloff, as used by URP. Intensity drops with the square of distance. Range only acts as a smooth cutoff near the edge, so it doesn't change how bright the light looks.
+- **Legacy BIRP**: the Built-In pipeline's older falloff, a hyperbolic curve of `(distance / Range)²` that fades linearly to zero over the last stretch before Range. Range scales the whole curve, so a larger Range makes the light brighter than with Inverse Square.
+
+## Sampling
+
+| Setting | Default | Description |
+|:--|:--|:--|
+| Direct Light Samples | `64` | Direct samples for point, spot and directional lights. |
+| Direct Emission Samples | `512` | Direct samples for emissive materials, area lights, the light tree and the skybox. |
+| Indirect Samples | `512` | Samples for bounced light. |
+| Bounces | `5` | Number of indirect light bounces. Each bounce after the first uses half the samples of the previous one. |
+| Light Tree | On | Samples emissive meshes directly to reduce their noise (Read below) |
+
+> **Light Tree:** builds a light tree over emissive mesh triangles and samples them directly (next event estimation), combined with BSDF sampling through multiple importance sampling.
+> This greatly reduces noise from emissive meshes, especially small or bright ones, in scenes with many emissive triangles. Affects lightmaps, light probes and light volumes.
+
+## Lighting
+
+| Setting | Default | Description |
+|:--|:--|:--|
+| Indirect Multiplier | `1` | Scales bounced light. |
+| Emissive Multiplier | `1` | Scales the baked light of all emissive materials. You can also set this per renderer with the `Glim Renderer Settings` component. |
+| Ambient Occlusion | `0` | Applies ambient occlusion to indirect lighting. Direct lights and emissive materials aren not affected. |
+| Ambient Occlusion Range | `1` | Maximum distance at which geometry contributes to ambient occlusion. |
+
+## Lightmap Texels
+
+| Setting | Default | Description |
+|:--|:--|:--|
+| Coverage Min Threshold | `0.05`| Minimum texel coverage of a triangle. Texels covered by only one triangle are always kept. A lower threshold uses more memory and slows down baking. |
+| Coverage Max Samples | `4` | Maximum number of samples created at a lightmap texel. Samples are sorted by coverage, any beyond this number are discarded, and results are weighted by coverage. More samples use more memory and slow down baking. |
+| Anti Aliasing | On | Jitters barycentrics inside a triangle per sample. |
+| Leak Detection | On | Moves the starting ray positions of texels that can hit back faces, to prevent leaks. This also disables anti aliasing for those moved texels. Certain scenes can look better with this disabled, however it would require a higher quality lightmap texture format (such as RGB9e5 32 bit Shared Exponent Float) to hide block compression artifacts in such contrasty areas. |
+
+## Light Probes
+
+| Setting | Default | Description |
+|:--|:--|:--|
+| Light Probe Samples | `4096` | Number of samples per light probe. |
+| Light Probe Radius | `0.05` | Jitters light probe samples within this radius, in meters. Probe positions are also moved outside of geometry by this radius. |
+| Light Probe Deringing | Off | Applies a Lanczos windowing function to the direct light in light probes to reduce ringing. |
+| Deringing Intensity | `0.5` | Strength of the deringing. Only used when Light Probe Deringing is on. |
+
+> **Note:** these settings also affect Light Volumes. Light Probe Radius is set automatically based on the volume world space texel size.
+
+## Reflection Probes
+
+| Setting | Default | Description |
+|:--|:--|:--|
+| Bake Reflection Probes | On | Automatically bakes reflection probes after the lightmap bake is complete. |
+| Reflection Probes Super Sampling | Off | Temporarily doubles the reflection probe resolution, then downsamples the imported cubemap. |
+| Reflection Probes Specular | Off | Creates a mesh for each light visible during reflection probe rendering, based on the shadow radius, area size or directional angle. |
+
+## Other
+
+| Setting | Default | Description |
+|:--|:--|:--|
+| Hardware Ray Tracing | On | Uses fast hardware accelerated ray tracing with Vulkan's [Ray Query](https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_ray_query.html#_description) if the GPU supports it. Falls back automatically to software [CWBVH](https://research.nvidia.com/publication/2017-07_efficient-incoherent-ray-traversal-gpus-through-compressed-wide-bvhs) ray tracing when it isn't available. |
+| Play Bake Completion Sound | Off | Plays a sound when a bake finishes or fails. |
+</script>
