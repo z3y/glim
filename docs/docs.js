@@ -17,6 +17,8 @@ const LINKS = [
 // Sidebar pages: [file, title]. Add a line here when you add a page. "-" draws a separator line.
 const PAGES = [
   ["index.html", "Home"],
+  ["installing.html", "Installing"],
+  ["baking.html", "Baking"],
   ["features.html", "Features"],
   "-",
   ["main-settings.html", "Main Settings"],

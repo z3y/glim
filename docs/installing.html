@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Installing – Glim Docs</title>
+<link rel="stylesheet" href="docs.css">
+<script src="docs.js" defer></script>
+
+<script type="text/markdown">
+# Installing
+
+> **Important:** close Unity before updating to a new version, so all currently loaded assemblies are unloaded. Then import the new package.
+
+Requirements:
+
+- Unity 2022.3 or newer.
+- Vulkan 1.2+ GPU
+  - `VK_KHR_ray_query` is optional
+- The **Burst** Unity package.
+  - It's already installed by default usually with the VRChat SDK or URP.
+  - Glim uses Burst to accelerate the creation of a conservative mesh for rendering the meta pass.
+  - If burst is not included this step is skipped and logs an error.
+- On Linux, glibc 2.35 or newer.
+
+### VPM Package
+
+Install with the [VRChat Creator Companion](https://z3y.github.io/vpm-package-listing/).
+
+### UPM Package
+
+1. Download the latest [release](https://github.com/z3y/glim/releases).
+2. Unzip it, then open the Package Manager in Unity with `Window > Package Manager`.
+3. Click **+**, choose **Add package from disk** and select the `package.json` in that folder.
+
+## Denoiser Setup
+
+The denoiser is installed separately. Without it, bakes still work but denoising is skipped.
+After a bake, the log shows whether OIDN loaded and which device it used (e.g. CUDA, SYCL, HIP, Metal or CPU).
+
+### Windows
+
+1. Download the Windows `.zip` from the [OIDN releases](https://github.com/RenderKit/oidn/releases).
+2. Extract it anywhere, for example `C:\oidn`.
+3. Set the `OpenImageDenoise_DIR` environment variable to that folder (the one containing `bin`, `doc`, `include` and `lib`):
+   - Press **Start**, type **environment variables** and open **Edit environment variables for your account**.
+   - Click **New...**, set the name to `OpenImageDenoise_DIR` and the value to the folder path.
+   - Click **OK** on all windows.
+4. Restart Unity and Unity Hub.
+
+### Linux
+
+```sh
+sudo dnf install oidn                       # Fedora
+sudo apt install libopenimagedenoise-dev    # Debian / Ubuntu
+sudo pacman -S openimagedenoise             # Arch
+sudo apk add openimagedenoise               # Alpine
+nix-shell -p openimagedenoise               # NixOS
+```
+
+### macOS
+
+```sh
+brew install open-image-denoise
+```
+</script>

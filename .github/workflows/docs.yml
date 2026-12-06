@@ -2,9 +2,6 @@ name: Docs
 
 # Publishes the docs/ folder to GitHub Pages as-is, there is no build step.
 on:
-  push:
-    branches: [main]
-    paths: ["docs/**"]
   workflow_dispatch:
 
 # Deny everything by default; each job opts in to exactly what it needs.
