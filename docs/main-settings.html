@@ -53,7 +53,8 @@ When using Mixed lights, this falloff should match realtime lights for the curre
 Setting a sample count to `0` skips that stage. For example, Direct Emission Samples `0` turns off baked emission.
 
 > **Light Tree:** builds a light tree over emissive mesh triangles and samples them directly (next event estimation), combined with BSDF sampling through multiple importance sampling.
-> This greatly reduces noise from emissive meshes, especially small or bright ones, in scenes with many emissive triangles. Affects lightmaps, light probes and light volumes.
+> It's a binary bounding volume hierarchy with orientation cones (Conty Estevez & Kulla 2018), built with a binned surface area orientation heuristic (SAOH), and traversed stochastically by each node's estimated importance (energy, distance and orientation) to the shading point.
+> This greatly reduces noise from emissive meshes, especially small or bright ones, in scenes with many emissive triangles.
 
 ## Lighting
 
