@@ -8,10 +8,10 @@
 <script type="text/markdown">
 # Lightmap Groups
 
-A lightmap group is an asset that holds the settings for one lightmap texture: its resolution, how UVs are packed and how the result is post-processed.
-
 By default the whole scene is baked into a single group, the one assigned on the `Glim Lightmapper` component.
-
+Glim does not automatically create multiple lightmap textures like the built-in lightmapper.
+This gives more control over lightmaps, but requires the user to know how to handle it properly, and what to split.
+To bake the scene into multiple lightmap textures create multiple lightmap groups.
 
 ## Using Multiple Groups
 
