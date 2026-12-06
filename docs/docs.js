@@ -21,6 +21,7 @@ const PAGES = [
   "-",
   ["main-settings.html", "Main Settings"],
   ["lightmap-groups.html", "Lightmap Groups"],
+  ["preview.html", "Preview"],
   ["faq.html", "FAQ"],
   "-",
   ["renderer-settings.html", "Renderer Settings"],

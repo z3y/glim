@@ -13,21 +13,9 @@ Bake settings live on the `Glim Lightmapper` component. It's created on a new `G
 | Button | Description |
 |:--|:--|
 | Bake | Bakes lightmaps, light probes and volumes. |
-| Preview | Toggles the realtime path-traced preview in the scene view. |
+| Preview | Toggles the realtime path-traced [preview](preview.html) in the scene view. |
 | Bake Reflections | Renders all reflection probes. Requires baked lightmaps. |
 | Clear | Clears the baked lighting data asset and deletes lightmap textures for the current scene. Also resets the UV packing cache of all lightmap groups. |
-
-The default [lightmap group](lightmap-groups.html)'s inspector is shown below the settings, so it can be edited directly.
-
-## Preview
-
-The path-traced preview renders on a temporary quad in the Scene view. Other scene debug views should be disabled in order to see it.
-
-- It includes **Samples** and **Bounces** settings and **Scale** `100%`, `75%`, `50%` or `25%`.
-- The preview frame rate follows Unity's `Preferences > General > Interaction Mode`.
-
-These settings are also remembered and only apply to the preview.
-The Scene view post processing (bloom, tonemapping, color grading) and ambient occlusion are also applied.
 
 ## General
 
