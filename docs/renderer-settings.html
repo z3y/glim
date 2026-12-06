@@ -8,27 +8,61 @@
 <script type="text/markdown">
 # Renderer Settings
 
-Add a `Glim Renderer Settings` component to a `MeshRenderer` to change how that renderer is baked. It's editor only and doesn't change materials, it only affects the bake. Renderers without the component use the defaults below.
+## Mesh Renderers
+
+A renderer is only baked when it's:
+
+- active in the hierarchy,
+- marked **Contribute GI** static,
+- set to Receive GI from **Lightmaps**,
+- and has a **Scale In Lightmap** above `0`. Renderers with `0` are skipped with a warning.
+
+Meshes also need:
+
+- UV0 or UV1, and normals.
+- Triangle topology. Other topologies (such as Quads) log an error.
+
+UI objects (with a `RectTransform`) are skipped.
+
+Renderers set to Receive GI from Light Probes are also skipped, so they don't affect the bake. To have them contribute without keeping a lightmap, use a [Discard](lightmap-groups.html#discard) group.
+
+### Cast Shadows
+
+The Mesh Renderer's **Cast Shadows** option is respected. **Off** stops the mesh from casting baked shadows, which is useful for lights placed inside meshes. Any other value casts shadows from both sides.
+
+# Additional Settings
+
+Add a `Glim Renderer Settings` component to a `MeshRenderer` to change how that renderer is baked.
+It's editor only and doesn't change materials, it only affects the bake.
+Renderers without the component use the defaults below.
 
 ## Double Sided GI
 
 Back faces receive and bounce light instead of being treated as black.
+This also skips the leak detection for testing whether back faces are hit on those materials.
 
-- **Material**: uses the Double Sided Global Illumination setting of each material.
+- **Material**: use the Double Sided Global Illumination setting of each material.
 - **On**: always double sided.
 - **Off**: never double sided.
+
+In URP, on the Lit shader for example, the Cull setting controls this instead. Setting it to Off makes the material double sided in the bake too.
 
 > **Cost:** back faces get their own set of texels during the bake, so their lighting can be cached between bounces like the front faces. Each double sided triangle roughly doubles its texel count, which adds bake time and VRAM. These texels only exist during the bake, the final lightmap is the same size.
 
 ## UV Packing
 
-Overrides the lightmap group [Packing Type](lightmap-groups.html#packing-type) for this renderer, so Scale Offset and Split Charts renderers can share one lightmap. Leave it on **Group** to use the group's packing type. Ignored when the group packing type is None.
+Overrides the lightmap group [Packing Type](lightmap-groups.html#packing-type) for this renderer, so Scale Offset and Split Charts renderers can share one lightmap.
+Ignored when the group packing type is None.
 
 ## Transparency
 
-- Alpha blended (Transparent) materials cast partial shadows based on their alpha, instead of fully blocking or not blocking light. Use **Transmission** below for colored shadows.
+- Alpha blended (Transparent) materials cast semi-transparent shadows based on their alpha, instead of fully blocking or not blocking light. Use **Transmission** below for colored shadows, such as stained glass.
 - Alpha tested (Cutout) materials use the material cutoff.
-- The alpha is the albedo texture alpha multiplied by the material color alpha.
+- Grass and tree leaf materials are treated as cutout.
+- The alpha is read from the `_MainTex` or `_BaseMap` texture (with its tiling and offset, Repeat and Clamp wrap modes) multiplied by `_Color` alpha. The cutoff comes from `_Cutoff`.
+
+> **Note:** Since the alpha texture can't be read from the meta pass, the lightmapper has to guess common shader properties by their name, in order to get the alpha texture.
+> Shaders that use different property names and dont look correct can be supported as well, if you create a feature request with the shader linked.
 
 ## Other
 

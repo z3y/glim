@@ -10,14 +10,24 @@
 
 Bake settings live on the `Glim Lightmapper` component. It's created on a new `Glim Lightmapper` GameObject the first time you use `Tools > Glim > Bake`, and is tagged `EditorOnly`.
 
-## Buttons
-
 | Button | Description |
 |:--|:--|
 | Bake | Bakes lightmaps, light probes and volumes. |
 | Preview | Toggles the realtime path-traced preview in the scene view. |
-| Bake Reflections | Renders all reflection probes. |
-| Clear | Clears the baked lighting data asset and deletes lightmap textures for the current scene. |
+| Bake Reflections | Renders all reflection probes. Requires baked lightmaps. |
+| Clear | Clears the baked lighting data asset and deletes lightmap textures for the current scene. Also resets the UV packing cache of all lightmap groups. |
+
+The default [lightmap group](lightmap-groups.html)'s inspector is shown below the settings, so it can be edited directly.
+
+## Preview
+
+The path-traced preview renders on a temporary quad in the Scene view. Other scene debug views should be disabled in order to see it.
+
+- It includes **Samples** and **Bounces** settings and **Scale** `100%`, `75%`, `50%` or `25%`.
+- The preview frame rate follows Unity's `Preferences > General > Interaction Mode`.
+
+These settings are also remembered and only apply to the preview.
+The Scene view post processing (bloom, tonemapping, color grading) and ambient occlusion are also applied.
 
 ## General
 
@@ -49,8 +59,10 @@ When using Mixed lights, this falloff should match real time lights for the curr
 | Direct Light Samples | `64` | Direct samples for point, spot and directional lights. |
 | Direct Emission Samples | `512` | Direct samples for emissive materials, area lights, the light tree and the skybox. |
 | Indirect Samples | `512` | Samples for bounced light. |
-| Bounces | `5` | Number of indirect light bounces. Each bounce after the first uses half the samples of the previous one. |
-| Light Tree | On | Samples emissive meshes directly to reduce their noise See below. |
+| Bounces | `5` | Number of indirect light bounces. Each bounce after the first uses half the samples of the previous one, with a minimum of `64`. |
+| Light Tree | On | Samples emissive meshes directly to reduce their noise. See below. |
+
+Setting a sample count to `0` skips that stage. For example, Direct Emission Samples `0` turns off baked emission.
 
 > **Light Tree:** builds a light tree over emissive mesh triangles and samples them directly (next event estimation), combined with BSDF sampling through multiple importance sampling.
 > This greatly reduces noise from emissive meshes, especially small or bright ones, in scenes with many emissive triangles. Affects lightmaps, light probes and light volumes.
@@ -82,7 +94,7 @@ When using Mixed lights, this falloff should match real time lights for the curr
 | Light Probe Deringing | Off | Applies a Lanczos windowing function to the direct light in light probes to reduce ringing. |
 | Deringing Intensity | `0.5` | Strength of the deringing. Only used when Light Probe Deringing is on. |
 
-> **Note:** these settings also affect Light Volumes. Light Probe Radius is set automatically based on the volume world space texel size.
+> **Note:** these settings also affect Light Volumes and Adaptive Probe Volumes (URP). For Light Volumes, Light Probe Radius is set automatically based on the volume world space texel size.
 
 ## Reflection Probes
 
@@ -98,4 +110,20 @@ When using Mixed lights, this falloff should match real time lights for the curr
 |:--|:--|:--|
 | Hardware Ray Tracing | On | Uses fast hardware accelerated ray tracing with Vulkan's [Ray Query](https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_ray_query.html#_description) if the GPU supports it. Falls back automatically to software [CWBVH](https://research.nvidia.com/publication/2017-07_efficient-incoherent-ray-traversal-gpus-through-compressed-wide-bvhs) ray tracing when it isn't available. |
 | Play Bake Completion Sound | Off | Plays a sound when a bake finishes or fails. |
+| Vulkan Device | Automatic | GPU used for baking and the preview. Automatic prefers a discrete GPU with ray query support. If the saved GPU isn't found, Automatic is used. |
+
+## Environment Lighting
+
+The lightmapper uses the Environment Lighting settings from Unity's Environment tab in the Lighting window `Window > Rendering > Lighting`.
+It supports capturing the skybox from a skybox material, using a flat skybox color or gradient.
+The Intensity Multiplier is applied as well.
+
+The skybox uses the resolution setting both for capturing a cubemap for the lightmapper to sample from on miss, and for the skybox reflection sampled by unity shaders.
+Any material that is not inside bounds of a Reflection Probe samples this texture as a fallback.
+
+## Other
+
+> **Lightmaps look wrong:** if lightmaps have incorrect import settings, for example they look wrong on Android, press **Clear** and bake again. This was previously caused by an [issue](https://github.com/z3y/glim/issues/34) that was solved.
+
+> **Bakery:** if the scene contains Bakery's hidden `!ftraceLightmaps` GameObject, Glim asks to remove it, because Bakery tries to set its own lightmaps and conflicts with both Glim and Unity's lightmapper. Bakery creates it just by having its Render Lightmap window open, even if its not currently active in another tab, so close that window first.
 </script>

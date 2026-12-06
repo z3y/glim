@@ -8,19 +8,47 @@
 <script type="text/markdown">
 # Light Settings
 
-The lightmapper uses regular Unity `Light` components. Supported types are Directional, Point, Spot, Rectangle and Disc. Set lights to **Baked**, or **Mixed** to keep direct light real time (see [Mixed Mode](lightmapper-settings.html#mixed-mode)).
-
+The lightmapper uses regular Unity `Light` components for baking.
+Supported types are Directional, Point, Spot, Rectangle and Disc.
 Point and spot light falloff is set with [Light Falloff](lightmapper-settings.html#light-falloff) on the lightmapper.
+
+## Shadows and Radius
+
+Both **Soft** or **Hard** cast baked shadows the same way.
+The softness only comes from the light's shadow radius (point and spot lights) or shadow angle (directional lights).
+
+- **Shadow radius** is in meters: the radius of the light's emitting sphere.
+- **Shadow angle** is in degrees: the angular radius of the light's disk in the sky, measured from its center to its edge.
+
+A physically correct shadow angle value for the Sun is about `0.27`°.
 
 ## Cookies
 
-The light's cookie texture is used in the bake for all supported light types. Cookies are RGB, so they can tint the light as well as mask it. Point light cubemap cookies are supported too.
+Cookies always use RGB texture channels, so they can tint the light as well as mask it.
+This is different from the Built-In Render Pipeline in two ways:
+- Unity uses only the alpha channel as a grayscale mask.
+- Spot lights always use a default cookie texture with the spot cone falloff baked in.
 
-## Shadows
+If you would like to be able to sample the alpha instead make a feature request.
+The behavior otherwise matches how URP realtime light cookies work.
 
-Shadow Type **Soft** or **Hard** casts baked shadows, **None** doesn't. The softness only comes from the light's shadow radius (point and spot lights) or shadow angle (directional lights).
+## Indirect Intensity
 
-## Additional Light Settings
+Indirect intensity per light is not supported and its always treated as 1.
+This is not quite possible to implement in a lightmapper that caches direct light in order to create higher quality lightmaps.
+It's only possible to have a single global indirect intensity slider set on the Glim Lightmapper component.
+
+## Shadowmask
+
+In [Shadowmask](lightmapper-settings.html#mixed-mode) mode, each Mixed light gets one of the 4 shadowmask channels (RGBA).
+Lights whose ranges overlap get different channels when possible, so at most 4 Mixed lights should overlap each other.
+A light that can't get a free channel isn't included in the shadowmask.
+
+Only Directional, Point and Spot lights get a shadowmask channel.
+Shadowmasks support soft shadows from the shadow radius or angle.
+Light probes store occlusion for Mixed lights too, so dynamic objects also get shadowmask shadows.
+
+# Additional Light Settings
 
 Add a `Glim Additional Light Settings` component to a light for extra bake options that Unity doesn't expose. Which options show depends on the light type.
 
