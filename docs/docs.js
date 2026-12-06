@@ -22,7 +22,6 @@ const PAGES = [
   ["lightmap-groups.html", "Lightmap Groups"],
   ["renderer-settings.html", "Renderer Settings"],
   ["light-settings.html", "Light Settings"],
-  ["example.html", "Example Page"],
 ];
 
 const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
