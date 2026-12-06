@@ -11,7 +11,7 @@
   --pre-bg: #2a2824;
   --pre-fg: #f1ece4;
   --radius: 12px;
-  --nav-w: 240px;
+  --nav-w: 260px;
   --content-w: 840px;
   --bar-h: 56px;
   --shadow: 0 1px 2px rgb(0 0 0 / .04), 0 4px 16px rgb(0 0 0 / .04);
@@ -97,6 +97,7 @@ nav a {
 nav a:hover { color: var(--fg); background: var(--code-bg); }
 nav .pages a { font-weight: 550; color: var(--fg); }
 nav .pages a.active { background: var(--accent-soft); color: var(--accent); }
+nav .pages .sep { height: 1px; margin: 8px 12px; background: var(--border); }
 nav .toc { margin-bottom: 0; padding-top: 1rem; border-top: 1px solid var(--border); }
 nav .toc::before {
   content: "On this page";
@@ -119,6 +120,7 @@ main {
   header { padding: 0 1rem; }
   nav { position: static; width: auto; max-height: none; margin: calc(var(--bar-h) + 1rem) 1rem 1rem; padding: .75rem; }
   nav .pages { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; }
+  nav .pages .sep { width: 1px; height: auto; margin: 4px 2px; }
   nav .toc { display: none; }
   main { margin-left: 0; padding: 1.5rem 1.25rem 4rem; }
 }

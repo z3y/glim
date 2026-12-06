@@ -48,23 +48,5 @@ Only Directional, Point and Spot lights get a shadowmask channel.
 Shadowmasks support soft shadows from the shadow radius or angle.
 Light probes store occlusion for Mixed lights too, so dynamic objects also get shadowmask shadows.
 
-# Additional Light Settings
-
-Add a `Glim Additional Light Settings` component to a light for extra bake options that Unity doesn't expose. Which options show depends on the light type.
-
-### Spot Lights
-
-**Inner / Outer Spot Angle**: a min/max slider for the inner and outer cone angles.
-
-The Built-In render pipeline doesn't expose the inner spot angle, so without this component the inner angle is fixed at 80% of the outer angle. With the component, the inner angle you set is used. In URP the light's own inner angle is always used.
-
-When the light is selected, a gizmo draws the inner cone in yellow.
-
-### Area Lights
-
-**Area Cookie**: a cookie texture for Rectangle and Disc lights, which Unity doesn't support for area lights. Cookies are RGB, so they can tint the light as well as mask it.
-
-### Gizmos
-
-Point and spot lights with a shape (shadow) radius above `0` draw a gray sphere of that radius when selected, showing the size used for soft shadows.
+For extra options Unity doesn't expose, see [Additional Light Settings](additional-light-settings.html).
 </script>
