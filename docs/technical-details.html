@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Technical Details – Glim Docs</title>
+<link rel="stylesheet" href="docs.css">
+<script src="docs.js" defer></script>
+
+<script type="text/markdown">
+# Technical Details
+
+How the lightmapper works under the hood. None of this is needed to use Glim.
+
+## Sampling
+
+### Sobol-Burley Sampler
+
+Random numbers come from an Owen-scrambled Sobol sequence (Burley 2020), adapted from Blender Cycles.
+Samples are indexed with a blue noise pattern per texel, so the remaining noise is spread out evenly and is easier for the denoiser to remove.
+Blue noise has its error concentrated at high frequencies, so neighbouring texels get different errors instead of forming visible blotches. The eye perceives this as fine grain rather than structure, and a denoiser or a small blur removes it far more easily than the low-frequency clumps white noise produces.
+
+### Disk Sampling
+
+Disks are sampled with the concentric mapping (Shirley & Chiu), which keeps the Sobol strata intact where a polar mapping would stretch them.
+It's used for disc lights, soft shadow radius on point and spot lights, and cosine-weighted hemisphere sampling (Malley's method).
+
+## Lighting Cache
+
+Lighting is stored in the lightmaps between bounces. Instead of tracing a full path for every sample, each bounce reads the light already computed for the surface it hits from the previous bounce's lightmap.
+This makes baking faster and gives significantly less noise than plain path tracing, at the cost of higher VRAM usage. It's also why rebaking only selected lightmap groups isn't possible: light bounces between all groups through the cache, so changing one group changes the lighting of every other, and the whole scene has to be baked together.
+
+## Meta Pass and Lightmap Space
+
+Albedo and emission are read from material's meta pass, rendered into lightmap space.
+
+It is not possible to enable conservative rasterization in Unity without editing the shader source code, so a separate conservative mesh is built, and the meta pass is rendered using it instead.
+
+During the bake these textures are sampled with point filtering instead of bilinear, which slightly reduces leaks.
+
+## Light Tree
+
+Emissive mesh triangles are stored in a light tree: a binary bounding volume hierarchy with orientation cones (Conty Estevez & Kulla 2018), built with a binned surface area orientation heuristic (SAOH).
+It's traversed stochastically by each node's estimated importance (energy, distance and orientation) to the shading point, and combined with BSDF sampling through multiple importance sampling.
+See the [Light Tree](main-settings.html#sampling) setting.
+</script>
