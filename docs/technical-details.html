@@ -96,4 +96,15 @@ Constraints fade out when the contrast across a seam is between 50% and 80%, and
 It is not always possible to fix all seams, depending on the resolution, it is only best effort and tries to minimize them.
 
 See [Fix Seams](lightmap-groups.html#post-processing).
+
+## Block Fill
+
+Block compressed formats (e.g BC6H) encode each 4x4 block of texels with a small set of endpoint colors. If a block contains both lit texels and dark, empty texels outside the charts, the endpoints have to cover both, and the colors of the real texels get visibly worse.
+
+As the last step, after dilation and seam stitching, every empty texel is filled with the average of the covered texels near it:
+
+1. A pyramid is built by reducing the lightmap 4x4 at a time, aligned to the compression blocks. Each level averages the level below, weighted by how many covered texels each block contains.
+2. Every empty texel walks up the pyramid until it reaches a block with any coverage, and takes that block's average.
+
+Empty texels in a block with covered texels get that block's average, so the block stays close to a single color and compresses well. Fully empty blocks get the average of a larger neighbourhood, which keeps the transitions between blocks smooth. Covered texels are never changed.
 </script>
