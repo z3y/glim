@@ -58,7 +58,6 @@ header {
   border-bottom: 1px solid var(--border);
   transition: transform .25s ease;
 }
-.bar-hidden header { transform: translateY(-100%); }
 header a { color: var(--muted); text-decoration: none; font-size: 14.5px; font-weight: 550; transition: color .15s; }
 header a:hover { color: var(--fg); }
 header .brand { display: flex; align-items: center; gap: .55rem; color: var(--fg); font-size: 1.1rem; font-weight: 700; letter-spacing: -.01em; }
@@ -74,7 +73,6 @@ header .icon { display: flex; }
 nav {
   position: fixed;
   top: calc(var(--bar-h) + 3.5rem);
-  transition: top .25s ease;
   /* sits right beside the centered content, but never off-screen */
   left: max(1.5rem, calc((100vw - var(--content-w)) / 2 - 3rem - var(--nav-w)));
   width: var(--nav-w);
@@ -87,7 +85,6 @@ nav {
   box-shadow: var(--shadow);
   font-size: 14.5px;
 }
-body.bar-hidden nav { top: 3.5rem; max-height: calc(100vh - 5rem); }
 nav ul { list-style: none; margin: 0 0 1.25rem; padding: 0; }
 nav li { margin: 2px 0; }
 nav a {
@@ -120,6 +117,7 @@ main {
   padding: calc(var(--bar-h) + 3.5rem) 3rem 6rem;
 }
 @media (max-width: 860px) {
+  .bar-hidden header { transform: translateY(-100%); }
   header { padding: 0 1rem; }
   nav { position: static; width: auto; max-height: none; margin: calc(var(--bar-h) + 1rem) 1rem 1rem; padding: .75rem; }
   nav .pages { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; }
