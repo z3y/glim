@@ -153,6 +153,34 @@ img {
   border-radius: var(--radius);
   box-shadow: var(--shadow);
 }
+main img { cursor: zoom-in; }
+
+/* click an image: show it at 1:1 in a scrollable overlay */
+.lightbox {
+  position: fixed; inset: 0; z-index: 100;
+  display: flex; overflow: auto;
+  background: rgb(0 0 0 / .85);
+  cursor: zoom-out;
+}
+.lightbox figure {
+  margin: auto;           /* centered when it fits, scrollable when it doesn't */
+  padding: 24px;
+  flex: none;
+}
+.lightbox figcaption {
+  color: #fff;
+  font-weight: 600;
+  font-size: 1.2em;
+  text-align: center;
+  margin-bottom: .6em;
+}
+.lightbox img {
+  display: block;
+  max-width: none;       /* true 1:1, never scaled */
+  flex: none;
+  border-radius: 0;
+  box-shadow: 0 8px 40px rgb(0 0 0 / .5);
+}
 
 /* ---------- code ---------- */
 code {

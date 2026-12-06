@@ -149,6 +149,37 @@ function render() {
   header.innerHTML = `<a class="brand" href="index.html">${SITE}</a><div class="links">` + LINKS.map(([t, u]) =>
     t === "GitHub" ? `<a class="icon" href="${u}" title="GitHub">${GITHUB_ICON}</a>` : `<a href="${u}">${t}</a>`).join("") + "</div>";
 
+  // never show an image above its 1:1 pixel size, even on high-DPI screens
+  main.querySelectorAll("img").forEach(img => {
+    const cap = () => img.style.width = Math.min(img.naturalWidth / devicePixelRatio, img.naturalWidth) + "px";
+    img.complete ? cap() : img.addEventListener("load", cap);
+  });
+
+  main.addEventListener("click", e => {
+    const img = e.target.closest("img");
+    if (!img) return;
+    const box = document.createElement("div");
+    box.className = "lightbox";
+    const big = new Image();
+    big.src = img.src;
+    big.alt = img.alt;
+    // 1:1 in device pixels, so high-DPI screens don't upscale it
+    big.onload = () => big.style.width = big.naturalWidth / devicePixelRatio + "px";
+    const fig = document.createElement("figure");
+    if (img.alt) {
+      const cap = document.createElement("figcaption");
+      cap.textContent = img.alt;
+      fig.append(cap);
+    }
+    fig.append(big);
+    box.append(fig);
+    const close = () => { box.remove(); document.removeEventListener("keydown", onKey); };
+    const onKey = k => k.key === "Escape" && close();
+    box.addEventListener("click", close);
+    document.addEventListener("keydown", onKey);
+    document.body.append(box);
+  });
+
   main.addEventListener("click", async e => {
     const btn = e.target.closest(".copy");
     if (!btn) return;
