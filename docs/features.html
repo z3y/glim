@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Features – Glim Docs</title>
+<link rel="stylesheet" href="docs.css">
+<script src="docs.js" defer></script>
+
+<script type="text/markdown">
+# Features
+
+## Platform
+
+- **GPUs**: Nvidia, AMD and Intel.
+- **Operating systems**: Windows, Linux, [macOS](https://github.com/z3y/glim/issues/30).
+- **Render pipelines**: Built-In and URP.
+- **Ray tracing**: hardware ray tracing with [VK_KHR_ray_query](https://vulkan.gpuinfo.org/listdevicescoverage.php?extension=VK_KHR_ray_query) and software ray tracing with [CWBVHs](https://research.nvidia.com/publication/2017-07_efficient-incoherent-ray-traversal-gpus-through-compressed-wide-bvhs).
+- **Preview**: a realtime path-traced preview window.
+
+## Lightmaps
+
+- **Lightmap modes**: Non-Directional, Dominant Direction and Monochromatic L1 SH. See [Lightmap Mode](lightmapper-settings.html#lightmap-mode).
+- **Quality**: multisampling and anti-aliasing. See [Lightmap Texels](lightmapper-settings.html#lightmap-texels).
+- **UV packing**: Scale Offset and Split Charts mode with hole filling. See [Packing Type](lightmap-groups.html#packing-type).
+- **Lightmap groups**: split the scene into multiple lightmaps, each with its own settings. See [Lightmap Groups](lightmap-groups.html).
+- **Post processing**: Open Image Denoise 2.0, and seam stitching with a least squares solver. See [Denoiser Setup](index.html#denoiser-setup).
+- **Ambient occlusion**: optional, applied to indirect lighting.
+
+## Lights and Materials
+
+- **Lights**: `Directional`, `Point`, `Spot`, `Rectangle` and `Disc`, with RGB light cookies. See [Light Settings](light-settings.html).
+- **Mixed lights**: Baked Indirect and Shadowmask mode. See [Mixed Mode](lightmapper-settings.html#mixed-mode).
+- **Emissive materials**: sampled with multiple importance sampling and a light tree.
+- **Transparency**: semi-transparent shadows and colored transmission for alpha blended materials, and alpha tested (cutout) materials. See [Transparency](renderer-settings.html#transparency).
+
+## Light Probes and Volumes
+
+- **Light probes**: L2 SH light probe baking. See [Light Probes](lightmapper-settings.html#light-probes).
+- **Light volumes**: [VRC Light Volumes](https://github.com/REDSIM/VRCLightVolumes) baking.
+</script>
