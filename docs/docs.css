@@ -214,3 +214,24 @@ th, td { padding: .6rem 1rem; border-bottom: 1px solid var(--border); }
 tr:last-child td { border-bottom: 0; }
 th { background: var(--code-bg); font-weight: 600; text-align: left; }
 tbody tr:hover td { background: color-mix(in srgb, var(--accent-soft) 50%, transparent); }
+
+/* Background: warm light glows over a faint dot grid */
+body { position: relative; isolation: isolate; }
+body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(60vw 45vw at 85% -10%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%),
+    radial-gradient(50vw 40vw at -10% 110%, color-mix(in srgb, #6a8cff 10%, transparent), transparent 70%),
+    var(--bg);
+}
+/* dots everywhere, dimmed (not removed) behind the text column */
+body::after {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--fg) 14%, transparent) 1.2px, transparent 0) 0 0 / 22px 22px;
+  --gap: calc(var(--content-w) / 2 + 2rem);
+  mask-image: linear-gradient(90deg,
+    #000 calc(50% - var(--gap) - 8rem),
+    rgb(0 0 0 / .25) calc(50% - var(--gap)),
+    rgb(0 0 0 / .25) calc(50% + var(--gap)),
+    #000 calc(50% + var(--gap) + 8rem));
+}
