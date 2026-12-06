@@ -8,8 +8,6 @@
 <script type="text/markdown">
 # Technical Details
 
-How the lightmapper works under the hood. None of this is needed to use Glim.
-
 ## Sampling
 
 ### Sobol-Burley Sampler
@@ -23,9 +21,26 @@ Blue noise has its error concentrated at high frequencies, so neighbouring texel
 Disks are sampled with the concentric mapping (Shirley & Chiu), which keeps the Sobol strata intact where a polar mapping would stretch them.
 It's used for disc lights, soft shadow radius on point and spot lights, and cosine-weighted hemisphere sampling (Malley's method).
 
+## BVH
+
+With hardware ray tracing off or unsupported, rays are traced with a compressed wide BVH ([CWBVH](https://research.nvidia.com/publication/2017-07_efficient-incoherent-ray-traversal-gpus-through-compressed-wide-bvhs), Ylitie et al. 2017):
+
+1. An SBVH is built with a binned surface area heuristic (SAH) and spatial splits, which split triangles that overlap several nodes. Semi-transparent triangles are never split: they're kept whole in a single leaf, so traversal reports each of them at most once, which the accumulation of transparent shadows relies on.
+2. Leaves are split to at most 3 triangles.
+3. The binary tree is collapsed into an 8-wide tree, largest surface area first.
+4. The nodes are encoded with quantized child boxes, 80 bytes per node.
+
+## Texel Compaction
+
+Only texels covered by geometry are traced.
+They're compacted into a texel buffer, ordered by the Morton (Z-order) curve, so neighbouring GPU threads trace more coherent rays, with similar BVH traversal, since they're usually located nearby in world space. This makes baking faster and utilizes the cache better.
+
 ## Lighting Cache
 
 Lighting is stored in the lightmaps between bounces. Instead of tracing a full path for every sample, each bounce reads the light already computed for the surface it hits from the previous bounce's lightmap.
+
+The cache is a ping-pong pair of buffers holding diffuse color per covered texel. The first one starts with the direct lighting. For each bounce, every texel traces cosine-weighted rays into its hemisphere. At each hit it looks up the texel under the hit point, reads that texel's light from the previous bounce's buffer and multiplies it by the albedo. The result is accumulated into the other buffer, which becomes the input of the next bounce.
+
 This makes baking faster and gives significantly less noise than plain path tracing, at the cost of higher VRAM usage. It's also why rebaking only selected lightmap groups isn't possible: light bounces between all groups through the cache, so changing one group changes the lighting of every other, and the whole scene has to be baked together.
 
 ## Meta Pass and Lightmap Space
@@ -36,9 +51,49 @@ It is not possible to enable conservative rasterization in Unity without editing
 
 During the bake these textures are sampled with point filtering instead of bilinear, which slightly reduces leaks.
 
+## Leak Detection
+
+Before the bake, every texel sample is tested for leaks. Eight short rays are traced from the sample along the triangle's surface, in the directions of the lightmap U and V axes and both diagonals.
+
+- If a ray hits a **back face**, the texel can see inside closed geometry, for example where a wall goes through a floor. The sample is moved to the closest back face hit, offset to its outer side, so it only sees light from the correct side.
+- If a ray hits a non-coplanar **front face** within the distance jitter could move the sample, the sample stays in place but isn't jittered, so anti aliasing can't push it inside other geometry.
+- Hits on double sided GI materials are ignored, since their back faces are valid surfaces.
+
+The length of the ray is also slightly higher in order to account for block compression (e.g BC6H), otherwise some high contrast areas would get visible compression artifacts outside the mesh.
+
+This is an alternative to the texel validity Unity uses with fewer downsides. It is always going to be able to find a surface to move the sample to, unlike dilation after the bake, if there are no valid neighbours close by to fill the invalid samples with.
+It is also sligtly more intuitive and prevents unexpected artifacts from backfaces that are also far away, for example https://discussions.unity.com/t/strange-marks-on-lightmaps/862940
+
+See the [Leak Detection](main-settings.html#lightmap-texels) setting.
+
+## Shadow Terminator
+
+Low poly meshes with smooth normals get jagged shadows near the terminator, because shadow rays start from the flat triangle while shading uses the smooth normal.
+Based on "Hacking the Shadow Terminator" (Hanika 2021) and adapted from Blender Cycles, shadow rays start from a point lifted toward the curved surface the vertex normals describe. Only rays close to the terminator are offset, with a smooth transition at the cutoff.
+
+Directions of the cosine lobe that point below the actual triangle, which happens with smooth normals, count as receiving no light.
+
+See [Shadow Terminator Fix](additional-renderer-settings.html#shadow-terminator-fix).
+
 ## Light Tree
 
 Emissive mesh triangles are stored in a light tree: a binary bounding volume hierarchy with orientation cones (Conty Estevez & Kulla 2018), built with a binned surface area orientation heuristic (SAOH).
 It's traversed stochastically by each node's estimated importance (energy, distance and orientation) to the shading point, and combined with BSDF sampling through multiple importance sampling.
+
 See the [Light Tree](main-settings.html#sampling) setting.
+
+## Light Probe Deringing
+
+Light probes are stored as L2 spherical harmonics, which ring (overshoot into negative values) around high contrast lighting.
+Deringing applies a Lanczos window to SH bands 1 and 2 (Sloan, "Deringing Spherical Harmonics"). It's only applied to direct light: indirect light is already smooth and would only get blurred.
+
+See [Light Probe Deringing](main-settings.html#light-probes).
+
+## Seam Stitching
+
+Seams are stitched with a least squares solver. Points are sampled along both sides of every seam edge, and the solver adjusts texels so bilinear filtering gives the same value on both sides.
+Constraints fade out when the contrast across a seam is between 50% and 80%, and are dropped above that, so seams that should be sharp, like a shadow edge, aren't blurred.
+It is not always possible to fix all seams, depending on the resolution, it is only best effort and tries to minimize them.
+
+See [Fix Seams](lightmap-groups.html#post-processing).
 </script>
