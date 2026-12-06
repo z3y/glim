@@ -6,9 +6,18 @@
 <script src="docs.js" defer></script>
 
 <script type="text/markdown">
-# Settings
+# Lightmapper Settings
 
 Bake settings live on the `Glim Lightmapper` component. It's created on a new `Glim Lightmapper` GameObject the first time you use `Tools > Glim > Bake`, and is tagged `EditorOnly`.
+
+## Buttons
+
+| Button | Description |
+|:--|:--|
+| Bake | Bakes lightmaps, light probes and light volumes. |
+| Preview | Toggles the realtime path-traced preview in the scene view. |
+| Bake Reflections | Renders reflection probes. |
+| Clear | Clears the baked lighting data. |
 
 ## General
 
@@ -41,7 +50,7 @@ When using Mixed lights, this falloff should match real time lights for the curr
 | Direct Emission Samples | `512` | Direct samples for emissive materials, area lights, the light tree and the skybox. |
 | Indirect Samples | `512` | Samples for bounced light. |
 | Bounces | `5` | Number of indirect light bounces. Each bounce after the first uses half the samples of the previous one. |
-| Light Tree | On | Samples emissive meshes directly to reduce their noise (Read below) |
+| Light Tree | On | Samples emissive meshes directly to reduce their noise See below. |
 
 > **Light Tree:** builds a light tree over emissive mesh triangles and samples them directly (next event estimation), combined with BSDF sampling through multiple importance sampling.
 > This greatly reduces noise from emissive meshes, especially small or bright ones, in scenes with many emissive triangles. Affects lightmaps, light probes and light volumes.
@@ -52,7 +61,7 @@ When using Mixed lights, this falloff should match real time lights for the curr
 |:--|:--|:--|
 | Indirect Multiplier | `1` | Scales bounced light. |
 | Emissive Multiplier | `1` | Scales the baked light of all emissive materials. You can also set this per renderer with the `Glim Renderer Settings` component. |
-| Ambient Occlusion | `0` | Applies ambient occlusion to indirect lighting. Direct lights and emissive materials aren not affected. |
+| Ambient Occlusion | `0` | Applies ambient occlusion to indirect lighting. Direct lights and emissive materials aren't affected. |
 | Ambient Occlusion Range | `1` | Maximum distance at which geometry contributes to ambient occlusion. |
 
 ## Lightmap Texels

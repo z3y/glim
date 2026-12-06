@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Light Settings – Glim Docs</title>
+<link rel="stylesheet" href="docs.css">
+<script src="docs.js" defer></script>
+
+<script type="text/markdown">
+# Light Settings
+
+The lightmapper uses regular Unity `Light` components. Supported types are Directional, Point, Spot, Rectangle and Disc. Set lights to **Baked**, or **Mixed** to keep direct light real time (see [Mixed Mode](lightmapper-settings.html#mixed-mode)).
+
+Point and spot light falloff is set with [Light Falloff](lightmapper-settings.html#light-falloff) on the lightmapper.
+
+## Cookies
+
+The light's cookie texture is used in the bake for all supported light types. Cookies are RGB, so they can tint the light as well as mask it. Point light cubemap cookies are supported too.
+
+## Shadows
+
+Shadow Type **Soft** or **Hard** casts baked shadows, **None** doesn't. The softness only comes from the light's shadow radius (point and spot lights) or shadow angle (directional lights).
+
+## Additional Light Settings
+
+Add a `Glim Additional Light Settings` component to a light for extra bake options that Unity doesn't expose. Which options show depends on the light type.
+
+### Spot Lights
+
+**Inner / Outer Spot Angle**: a min/max slider for the inner and outer cone angles.
+
+The Built-In render pipeline doesn't expose the inner spot angle, so without this component the inner angle is fixed at 80% of the outer angle. With the component, the inner angle you set is used. In URP the light's own inner angle is always used.
+
+When the light is selected, a gizmo draws the inner cone in yellow.
+
+### Area Lights
+
+**Area Cookie**: a cookie texture for Rectangle and Disc lights, which Unity doesn't support for area lights. Cookies are RGB, so they can tint the light as well as mask it.
+
+### Gizmos
+
+Point and spot lights with a shape (shadow) radius above `0` draw a gray sphere of that radius when selected, showing the size used for soft shadows.
+</script>

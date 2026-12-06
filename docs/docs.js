@@ -10,16 +10,18 @@ const LINKS = [
   ["VPM Listing", "https://z3y.github.io/vpm-package-listing/"],
   ["Releases", "https://github.com/z3y/glim/releases"],
   ["Discord", "https://discord.gg/bw46tKgRFT"],
+  ["Patreon", "https://patreon.com/z3y"],
   ["GitHub", "https://github.com/z3y/glim"],
 ];
 
 // Sidebar pages: [file, title]. Add a line here when you add a page.
 const PAGES = [
   ["index.html", "Home"],
+  ["features.html", "Features"],
   ["lightmapper-settings.html", "Lightmapper Settings"],
   ["lightmap-groups.html", "Lightmap Groups"],
   ["renderer-settings.html", "Renderer Settings"],
-  ["additional-light-settings.html", "Additional Light Settings"],
+  ["light-settings.html", "Light Settings"],
   ["example.html", "Example Page"],
 ];
 

@@ -24,6 +24,14 @@ Back faces receive and bounce light instead of being treated as black.
 
 Overrides the lightmap group [Packing Type](lightmap-groups.html#packing-type) for this renderer, so Scale Offset and Split Charts renderers can share one lightmap. Leave it on **Group** to use the group's packing type. Ignored when the group packing type is None.
 
+## Transparency
+
+Transparency is read from the material, no component is needed.
+
+- Alpha blended (Transparent) materials cast partial shadows based on their alpha, instead of fully blocking or not blocking light. Use **Transmission** below for colored shadows.
+- Alpha tested (Cutout) materials use the material cutoff.
+- The alpha is the albedo texture alpha multiplied by the material color alpha.
+
 ## Other
 
 | Setting | Default | Description |
