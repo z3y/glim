@@ -22,6 +22,8 @@ The softness only comes from the light's shadow radius (point and spot lights) o
 
 A physically correct shadow angle value for the Sun is about `0.27`°.
 
+![Point Light Shadow Radius 0.0 (left) and 0.01 (right)](images/shadow-radius.png)
+
 ## Cookies
 
 Cookies always use RGB texture channels, so they can tint the light as well as mask it.
@@ -31,6 +33,8 @@ This is different from the Built-In Render Pipeline in two ways:
 
 If you would like to be able to sample the alpha instead, make a feature request.
 The behavior otherwise matches how URP realtime light cookies work.
+
+![Spot Light with a Cookie](images/light-cookie.png)
 
 ## Indirect Intensity
 
