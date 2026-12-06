@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Example Page – Glim Docs</title>
+<link rel="stylesheet" href="docs.css">
+<script src="docs.js" defer></script>
+
+<script type="text/markdown">
+# Example Page
+
+Copy this file to start a new page, then add it to `PAGES` in `docs.js`.
+Text with **bold**, *italic*, ~~strike~~, `inline code` and a [link](index.html).
+Raw characters like <, > and & don't need escaping.
+
+## Lists
+
+- First item
+- Second item
+  - Nested item
+  - Another one
+- Third item
+
+1. Ordered
+2. List
+
+## Code
+
+```hlsl
+float3 SampleLightmap(float2 uv)
+{
+    return lightmap.Sample(sampler_lightmap, uv).rgb * (a < b && c > d);
+}
+```
+
+## Table
+
+| Setting | Default | Notes |
+|:--------|:-------:|------:|
+| Bounces | 2 | right aligned |
+| Samples | 256 | `inline` works |
+
+## Quote and Images
+
+> **Note:** close Unity before updating.
+
+![Preview](../images/preview.jpg)
+
+---
+
+<p style="color: gray">Lines starting with an HTML tag are passed through as-is.</p>
+</script>

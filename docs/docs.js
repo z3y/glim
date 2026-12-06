@@ -1,0 +1,138 @@
+// Tiny markdown renderer for docs pages. No dependencies.
+// Markdown goes inside <script type="text/markdown"> ... </script> in each page.
+// Supported: headings, paragraphs, lists (nested), code fences, inline code,
+// **bold**, *italic*, ~~strike~~, links, images, blockquotes, tables, ---, raw HTML lines.
+// Load with <script src="docs.js" defer>, so the page is fully parsed when it runs.
+
+// Sidebar pages: [file, title]. Add a line here when you add a page.
+const PAGES = [
+  ["index.html", "Home"],
+  ["example.html", "Example Page"],
+];
+
+const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const slug = s => s.toLowerCase().replace(/<[^>]+>/g, "").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-");
+const indentOf = l => l.match(/^\s*/)[0].length;
+const cells = l => l.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+
+const LIST = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+const HR = /^\s*([-*_])(\s*\1){2,}\s*$/;
+const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+const isBlockStart = l => /^(```|#{1,6}\s|>|\s*<\w)/.test(l) || LIST.test(l) || HR.test(l);
+
+function inline(s) {
+  const codes = [];
+  s = s.replace(/`([^`]+)`/g, (_, c) => "\0" + (codes.push(esc(c)) - 1) + "\0");
+  s = s.replace(/<(\/?[a-zA-Z][^>]*)>/g, "\x01$1\x02"); // keep inline html tags
+  return esc(s).replace(/\x01/g, "<").replace(/\x02/g, ">")
+    .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, '<img src="$2" alt="$1">')
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2">$2</a>')
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^\w*])\*(?!\s)(.+?)\*(?!\w)/g, "$1<em>$2</em>")
+    .replace(/(^|[^\w])_(?!\s)(.+?)_(?!\w)/g, "$1<em>$2</em>")
+    .replace(/~~(.+?)~~/g, "<del>$1</del>")
+    .replace(/\0(\d+)\0/g, (_, i) => "<code>" + codes[i] + "</code>");
+}
+
+function dedent(lines) {
+  const ind = Math.min(...lines.filter(l => l.trim()).map(indentOf));
+  return isFinite(ind) ? lines.map(l => l.slice(ind)) : lines;
+}
+
+function blocks(lines) {
+  let out = "", i = 0, m;
+  while (i < lines.length) {
+    const line = lines[i];
+
+    if (!line.trim()) {
+      i++;
+    } else if ((m = line.match(/^```\s*(\S*)/))) {
+      const code = [];
+      for (i++; i < lines.length && !/^```/.test(lines[i]); i++) code.push(lines[i]);
+      i++;
+      const cls = m[1] ? ` class="language-${m[1]}"` : "";
+      out += `<div class="code"><pre><code${cls}>${esc(code.join("\n"))}</code></pre><button class="copy">Copy</button></div>\n`;
+    } else if ((m = line.match(/^(#{1,6})\s+(.*?)\s*#*$/))) {
+      const n = m[1].length, html = inline(m[2]);
+      out += `<h${n} id="${slug(html)}">${html}</h${n}>\n`;
+      i++;
+    } else if (HR.test(line)) {
+      out += "<hr>\n";
+      i++;
+    } else if (line.startsWith(">")) {
+      const q = [];
+      while (i < lines.length && lines[i].startsWith(">")) q.push(lines[i++].replace(/^>\s?/, ""));
+      out += `<blockquote>${blocks(q)}</blockquote>\n`;
+    } else if (line.includes("|") && TABLE_SEP.test(lines[i + 1] || "")) {
+      const align = cells(lines[i + 1]).map(c =>
+        /^:-+:$/.test(c) ? "center" : /-:$/.test(c) ? "right" : /^:/.test(c) ? "left" : "");
+      const row = (l, tag) => "<tr>" + cells(l).map((c, k) =>
+        `<${tag}${align[k] ? ` style="text-align:${align[k]}"` : ""}>${inline(c)}</${tag}>`).join("") + "</tr>";
+      out += "<table><thead>" + row(line, "th") + "</thead><tbody>";
+      for (i += 2; i < lines.length && lines[i].includes("|") && lines[i].trim(); i++) out += row(lines[i], "td");
+      out += "</tbody></table>\n";
+    } else if ((m = line.match(LIST))) {
+      const indent = m[1].length, num = parseInt(m[2]), items = [];
+      while (i < lines.length) {
+        const l = lines[i], lm = l.match(LIST);
+        if (lm && lm[1].length === indent) items.push([lm[3]]);                                // new item
+        else if (!l.trim() && indentOf(lines[i + 1] || "") > indent && (lines[i + 1] || "").trim()) items.at(-1).push(""); // blank inside item
+        else if (l.trim() && (indentOf(l) > indent || !isBlockStart(l))) items.at(-1).push(l.slice(Math.min(indent + 2, indentOf(l)))); // continuation
+        else break;
+        i++;
+      }
+      const tag = isNaN(num) ? "ul" : "ol";
+      out += `<${tag}${num > 1 ? ` start="${num}"` : ""}>` + items.map(it => {
+        const body = blocks(dedent(it));
+        // tight item (no blank lines): drop the wrapping <p>
+        return "<li>" + (it.includes("") ? body : body.replace(/^<p>([\s\S]*?)<\/p>\n?/, "$1")) + "</li>";
+      }).join("") + `</${tag}>\n`;
+    } else if (/^\s*<\w/.test(line)) {
+      while (i < lines.length && lines[i].trim()) out += lines[i++] + "\n";
+    } else {
+      const p = [];
+      while (i < lines.length && lines[i].trim() && !(p.length && isBlockStart(lines[i]))) p.push(lines[i++].trim());
+      out += `<p>${inline(p.join("\n")).replace(/ {2,}\n|\\\n/g, "<br>\n")}</p>\n`;
+    }
+  }
+  return out;
+}
+
+function render() {
+  const here = location.pathname.split("/").pop() || "index.html";
+  const main = document.createElement("main");
+  document.querySelectorAll('script[type="text/markdown"]').forEach(s => {
+    main.insertAdjacentHTML("beforeend", blocks(dedent(s.textContent.replace(/\t/g, "    ").split(/\r?\n/))));
+    s.remove();
+  });
+
+  // de-duplicate heading ids, then add "#" links
+  const seen = {};
+  main.querySelectorAll("h1, h2, h3, h4").forEach(h => {
+    const n = seen[h.id] = (seen[h.id] || 0) + 1;
+    if (n > 1) h.id += "-" + (n - 1);
+  });
+  const toc = [...main.querySelectorAll("h2, h3")].map(h =>
+    `<li class="${h.localName}"><a href="#${h.id}">${h.textContent}</a></li>`).join("");
+  main.querySelectorAll("h1, h2, h3, h4").forEach(h => h.insertAdjacentHTML("beforeend", ` <a class="anchor" href="#${h.id}">#</a>`));
+
+  const nav = document.createElement("nav");
+  nav.innerHTML = '<ul class="pages">' + PAGES.map(([f, t]) =>
+    `<li><a href="${f}"${f === here ? ' class="active"' : ""}>${t}</a></li>`).join("") + "</ul>"
+    + (toc ? `<ul class="toc">${toc}</ul>` : "");
+
+  main.addEventListener("click", async e => {
+    const btn = e.target.closest(".copy");
+    if (!btn) return;
+    await navigator.clipboard.writeText(btn.previousElementSibling.textContent);
+    btn.textContent = "Copied!";
+    btn.classList.add("done");
+    setTimeout(() => { btn.textContent = "Copy"; btn.classList.remove("done"); }, 1500);
+  });
+
+  document.body.prepend(nav, main);
+  if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
+}
+
+render();
