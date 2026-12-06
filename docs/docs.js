@@ -17,6 +17,7 @@ const LINKS = [
 const PAGES = [
   ["index.html", "Home"],
   ["settings.html", "Lightmapper Settings"],
+  ["groups.html", "Lightmap Groups"],
   ["example.html", "Example Page"],
 ];
 
