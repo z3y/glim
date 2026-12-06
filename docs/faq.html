@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FAQ – Glim Docs</title>
+<link rel="stylesheet" href="docs.css">
+<script src="docs.js" defer></script>
+
+<script type="text/markdown">
+# FAQ
+
+## Why not set Scale In Lightmap to `0`
+
+Without lightmap space, an object has no color for bounced light to pick up, so bake quality drops. Renderers set to Receive GI from Light Probes are skipped entirely.
+Use a [Discard](lightmap-groups.html#discard) group instead.
+
+## The lightmaps aren't denoised
+
+The denoiser is installed separately. See [Denoiser Setup](index.html#denoiser-setup).
+After a bake, the log shows whether OIDN loaded and which device it used.
+
+## Glim asks to remove `!ftraceLightmaps`
+
+This hidden GameObject is created by Bakery. Bakery tries to set its own lightmaps, which conflicts with both Glim and Unity's lightmapper, so Glim asks to remove it.
+Bakery creates it just by having its Render Lightmap window open, even if it's not currently active in another tab, so close that window first.
+
+## Lightmaps look wrong, for example on Android
+
+The lightmaps probably have incorrect import settings. Press **Clear** on the `Glim Lightmapper` component and bake again.
+This was caused by an [issue](https://github.com/z3y/glim/issues/34) that has since been fixed.
+
+</script>

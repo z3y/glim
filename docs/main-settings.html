@@ -120,10 +120,4 @@ The Intensity Multiplier is applied as well.
 
 The skybox uses the resolution setting both for capturing a cubemap for the lightmapper to sample from on miss, and for the skybox reflection sampled by unity shaders.
 Any material that is not inside bounds of a Reflection Probe samples this texture as a fallback.
-
-## Other
-
-> **Lightmaps look wrong:** if lightmaps have incorrect import settings, for example they look wrong on Android, press **Clear** and bake again. This was previously caused by an [issue](https://github.com/z3y/glim/issues/34) that was solved.
-
-> **Bakery:** if the scene contains Bakery's hidden `!ftraceLightmaps` GameObject, Glim asks to remove it, because Bakery tries to set its own lightmaps and conflicts with both Glim and Unity's lightmapper. Bakery creates it just by having its Render Lightmap window open, even if it's not currently active in another tab, so close that window first.
 </script>
