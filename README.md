@@ -15,14 +15,14 @@ https://z3y.github.io/glim
 - Windows, Linux, [macOS](https://github.com/z3y/glim/issues/30)
 - Hardware Ray-Tracing with [VK_KHR_ray_query](https://vulkan.gpuinfo.org/listdevicescoverage.php?extension=VK_KHR_ray_query)
 - Software Ray-Tracing with [CWBVHs](https://research.nvidia.com/publication/2017-07_efficient-incoherent-ray-traversal-gpus-through-compressed-wide-bvhs)
-- Realtime path-traced [Preview](https://z3y.github.io/glim/docs/preview.html)
+- Realtime path-traced [Preview](https://z3y.github.io/glim/preview.html)
 - Non-Directional, Dominant Direction and Monochromatic L1 SH Lightmaps
 - Multisampling and Anti-Aliasing
 - Unity BIRP and URP
 - Directional, Point, Spot, Rectangle and Disc Lights
 - RGB Light Cookies
 - Emissive Materials with Multiple Importance Sampling
-- [Light Tree](https://z3y.github.io/glim/docs/technical-details.html#light-tree)
+- [Light Tree](https://z3y.github.io/glim/technical-details.html#light-tree)
 - [Semi-transparent shadows and Transmission](https://z3y.github.io/glim/additional-renderer-settings.html#transmission) for alpha blended materials
 - Alpha tested (Cutout) materials
 - [UV Packing](https://z3y.github.io/glim/lightmap-groups.html#packing-type) with hole filling and split charts mode
