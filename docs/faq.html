@@ -33,9 +33,10 @@ There are still some cases where the Denoiser can leak light from high contrast 
 
 ## Generated lightmap UVs are tiny, stretched or fail to pack
 
-Unity's **Generate Lightmap UVs** unwraps the raw mesh stored in the model file. It ignores any scale on the GameObject's transform. A mesh can be shared by many objects at different scales, so Unity can't know which one to use. This can happen often when exporting an .fbx from Blender.
+Unity's **Generate Lightmap UVs** unwraps the raw mesh stored in the model file. It ignores any scale on the GameObject's transform. A mesh can be shared by many objects at different scales, so Unity can't know which one to use.
 
 If a model is exported without applying its scale, the raw mesh can end up far too small, for example 100× smaller with the scale stored on a child object instead. Unity then produces tiny or collapsed UV charts that the packer can't use. A mesh stretched in Blender without applying the scale gets unwrapped in its unstretched shape too, so its charts come out distorted.
+This can happen often when exporting an .fbx from Blender.
 
 ![Object with incorrect fbx export settings where the raw mesh is 100x smaller and scaled up by the transform](images/collapsed-charts.png)
 
