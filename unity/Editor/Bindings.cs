@@ -44,6 +44,7 @@ namespace Glim
             public readonly uint indirect_samples;
             public readonly uint bounce_count;
             public readonly LightmapMode lightmap_mode;
+            public readonly MonoSHDecode mono_sh_decode;
 
             public readonly float skybox_intensity;
             public readonly float indirect_intensity;
@@ -73,6 +74,7 @@ namespace Glim
                                LightFalloffType falloff,
                                bool light_tree,
                                LightmapMode lightmap_mode,
+                               MonoSHDecode mono_sh_decode,
                                float skybox_intensity,
                                float indirect_intensity,
                                float lightprobe_deringing,
@@ -108,6 +110,7 @@ namespace Glim
                 this.seams_debug = false;
                 this.light_tree = light_tree;
                 this.lightmap_mode = lightmap_mode;
+                this.mono_sh_decode = mono_sh_decode;
                 this.lightprobe_deringing = lightprobe_deringing;
 
                 this.skybox_intensity = skybox_intensity;

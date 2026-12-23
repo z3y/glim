@@ -603,13 +603,19 @@ void AccumulateL2(inout SHProbeL2 previous, uint sampleIndex, float3 color, floa
     previous.sh[8].xyz += color2 * Y22(wi) * A_HAT_2 * L22_NORMALIZATION;
 }
 
+// Mono SH. Only the ratio of L1 to L0 is used from these, the brightness comes from the diffuse lightmap, see
+// decompact_diffuse in raster.rs.
+// Fades out light close to the horizon (about 6 degrees). It has almost no effect on the brightness, but it would still
+// change the direction as much as any other light, and be noisy.
+static const float L1_HORIZON_FADE = 10.0;
+
 void AccumulateL1LightmapDirect(inout SHProbeL2 previous, float3 color, float3 wi, float3 normalWS)
 {
     // flip Z for Unity
     wi.z = -wi.z;
     normalWS.z = -normalWS.z;
 
-    float NoL = saturate(dot(wi, normalWS) * 4.0);
+    float NoL = saturate(dot(wi, normalWS) * L1_HORIZON_FADE);
     float AY0 = 0.25;
     float AY1 = 0.50;
 
@@ -636,7 +642,7 @@ void AccumulateL1LightmapIndirect(inout SHProbeL2 previous, float3 color, float3
     wi.z = -wi.z;
     normalWS.z = -normalWS.z;
 
-    color *= saturate(NoL * 4.0);
+    color *= saturate(NoL * L1_HORIZON_FADE);
 
     float AY0 = 0.25;
     float AY1 = 0.50;

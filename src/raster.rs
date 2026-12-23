@@ -1,6 +1,6 @@
 use glam::{Vec2, Vec3, Vec4, vec3, vec4};
 
-use crate::{LightmapGroup, Mesh};
+use crate::{LightmapGroup, Mesh, bindings::MonoShDecode};
 
 #[repr(C, align(16))]
 #[derive(Debug, Clone)]
@@ -202,13 +202,18 @@ pub fn render_normals(buffer: &mut [Vec4], all: &Texels, mesh: &Mesh, group: &Li
     }
 }
 
+/// mono_sh: outputs L0 instead of the diffuse brightness.
+///
+/// The real L0 is the average light from all directions, and no formula can get the right brightness back from L0 and L1
+/// alone. So L0 is instead whatever the shader needs to end up with the diffuse brightness on a surface without a
+/// normal map.
 pub fn decompact_diffuse(
     buffer: &mut [Vec4],
     all: &Texels,
     lightmap_texels: &[f32],
     mesh: &Mesh,
     group: &LightmapGroup,
-    l0: bool,
+    mono_sh: Option<MonoShDecode>,
 ) {
     let texels = &all.visibility;
     let coverage = &all.coverage;
@@ -220,8 +225,13 @@ pub fn decompact_diffuse(
     let buffer = &mut buffer[0..count];
     buffer.fill(Vec4::ZERO);
 
-    // offsets are in units of all texels, back faces included
-    let diffuse_offset = if l0 { texels.len() } else { 0 };
+    let read = |index: usize| {
+        vec3(
+            lightmap_texels[index * 3 + 0],
+            lightmap_texels[index * 3 + 1],
+            lightmap_texels[index * 3 + 2],
+        )
+    };
 
     for compacted_index in 0..all.front_count {
         let texel = &texels[compacted_index];
@@ -238,17 +248,35 @@ pub fn decompact_diffuse(
         }
 
         let cov = coverage[compacted_index];
-        let col_x = lightmap_texels[(compacted_index + diffuse_offset) * 3 + 0];
-        let col_y = lightmap_texels[(compacted_index + diffuse_offset) * 3 + 1];
-        let col_z = lightmap_texels[(compacted_index + diffuse_offset) * 3 + 2];
+        let mut diffuse = read(compacted_index);
 
-        if !col_x.is_finite() || !col_y.is_finite() || !col_z.is_finite() {
+        if let Some(decode) = mono_sh {
+            // offsets are in units of all texels, back faces included
+            let l0 = read(compacted_index + texels.len());
+            let l1 = read(compacted_index + texels.len() * 2);
+
+            let i1 = mesh.indices[(primitive_id as usize) * 3 + 1] as usize;
+            let i2 = mesh.indices[(primitive_id as usize) * 3 + 2] as usize;
+            let n0 = v0.decode_normal();
+            let n1 = mesh.vertices[i1].decode_normal();
+            let n2 = mesh.vertices[i2].decode_normal();
+
+            let u = texel.bary.x;
+            let v = texel.bary.y;
+            let w = 1.0 - u - v;
+            let mut normal = (n0 * w + n1 * u + n2 * v).normalize_or_zero();
+            normal.z = -normal.z; // unity, L1 is already flipped
+
+            diffuse /= decode_mono_sh(mono_sh_ratio(l0, l1), normal, decode);
+        }
+
+        if !diffuse.is_finite() {
             continue;
         }
 
         let index = texel.index(resolution);
 
-        let col = vec4(col_x * cov, col_y * cov, col_z * cov, cov);
+        let col = vec4(diffuse.x * cov, diffuse.y * cov, diffuse.z * cov, cov);
         buffer[index] += col;
     }
 
@@ -489,16 +517,34 @@ pub fn luminance(c: Vec3) -> f32 {
     c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
 }
 
+/// L1 relative to L0, the way it's stored in the texture: a single light has a length of 1
+#[inline]
+fn mono_sh_ratio(l0: Vec3, l1: Vec3) -> Vec3 {
+    let safe_l0 = luminance(l0).max(1e-4);
+    (l1 / (safe_l0 * 2.0)).clamp(Vec3::NEG_ONE, Vec3::ONE)
+}
+
+/// The diffuse brightness a shader gets for this normal if L0 is 1
+fn decode_mono_sh(ratio: Vec3, normal: Vec3, decode: MonoShDecode) -> f32 {
+    let brightness = match decode {
+        MonoShDecode::Linear => 1.0 + 2.0 * ratio.dot(normal),
+        MonoShDecode::Nonlinear => {
+            let length = ratio.length();
+            let focus = length.min(1.0);
+            let power = 1.0 + 2.0 * focus;
+            let facing = (0.5 + 0.5 * ratio.dot(normal) / length.max(1e-6)).clamp(0.0, 1.0);
+            let even = (1.0 - focus) / (1.0 + focus);
+            even + (1.0 - even) * (1.0 + power) * facing.powf(power)
+        }
+    };
+
+    // Light from above the surface never gets this low, only noise does
+    brightness.max(0.25)
+}
+
 #[inline]
 fn encode_combined_sh(l0: Vec3, l1: Vec3) -> Vec3 {
-    let safe_f0 = luminance(l0).max(1e-4);
-    let l1 = l1 / (safe_f0 * 2.0).clamp(-1.0, 1.0);
-
-    Vec3 {
-        x: (l1.x * 0.5 + 0.5).clamp(0.0, 1.0),
-        y: (l1.y * 0.5 + 0.5).clamp(0.0, 1.0),
-        z: (l1.z * 0.5 + 0.5).clamp(0.0, 1.0),
-    }
+    mono_sh_ratio(l0, l1) * 0.5 + 0.5
 }
 
 pub fn decompact_combined_sh(

@@ -2735,7 +2735,10 @@ fn render_lightmaps(app: &mut Glim) {
             &readback_buffer_slice,
             &app.gpu_mesh.merged_mesh,
             &group,
-            app.config.lightmap_mode == LightmapMode::CombinedSH,
+            match app.config.lightmap_mode {
+                LightmapMode::CombinedSH => Some(app.config.mono_sh_decode),
+                _ => None,
+            },
         );
         let elapsed = start.elapsed().as_secs_f32();
         app.benchmarks.push(("Diffuse Decompact", elapsed));

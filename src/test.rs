@@ -75,6 +75,7 @@ mod tests {
             indirect_samples: INDIRECT_SAMPLES,
             bounce_count: BOUNCE_COUNT,
             lightmap_mode: LightmapMode::DominantDirection,
+            mono_sh_decode: MonoShDecode::Linear,
             skybox_intensity: 1.0,
             indirect_intensity: 1.0,
             lightprobe_deringing: 4.0,

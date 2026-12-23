@@ -25,6 +25,13 @@ Bake settings live on the `Glim Lightmapper` component. It's created on a new `G
 - **Dominant Direction**: also bakes a directional lightmap that stores the dominant incoming light direction. This supports normal maps and improves directional lighting.
 - **Mono SH**: bakes two textures (L0 and the monochromatic luminance of L1). This gives higher-quality directional lighting than Dominant Direction, but needs a shader that supports it.
 
+### Mono SH Decode
+
+Only used by the Mono SH lightmap mode. L0 is baked so that surfaces without a normal map get exactly the same brightness as with a Non-Directional lightmap. For that, this has to match the formula your shaders use. Otherwise surfaces are too bright or too dark.
+
+- **Linear**: `L0 + dot(L1, normal)`.
+- **Nonlinear**: for shaders with non-linear SH (Geomerics).
+
 ### Mixed Mode
 
 - **Baked Indirect**: only indirect light from Mixed lights is baked. Direct light and shadows stay realtime.

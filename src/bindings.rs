@@ -46,6 +46,7 @@ pub struct GlimConfig {
     pub indirect_samples: u32,
     pub bounce_count: u32,
     pub lightmap_mode: LightmapMode,
+    pub mono_sh_decode: MonoShDecode,
     pub skybox_intensity: f32,
     pub indirect_intensity: f32,
     pub lightprobe_deringing: f32,
@@ -66,6 +67,16 @@ pub enum LightmapMode {
     NonDirectional = 0,
     DominantDirection = 1,
     CombinedSH = 3,
+}
+
+/// The formula shaders use to get the diffuse light from Mono SH, only used with LightmapMode::CombinedSH
+#[repr(u32)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MonoShDecode {
+    /// L0 + dot(L1, normal)
+    Linear = 0,
+    /// Geomerics / Hazel 2017
+    Nonlinear = 1,
 }
 
 #[repr(u32)]

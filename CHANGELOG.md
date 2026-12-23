@@ -1,5 +1,12 @@
 # [Glim](https://github.com/z3y/glim)
 
+# v0.16.0
+
+- Mono SH lightmaps now have the same brightness as Non-Directional ones on surfaces without a normal map
+  - Existing shaders don't need any changes, but scenes will look different after baking again
+  - Added a `Mono SH Decode` setting, which has to match the formula your shaders use, Linear or Nonlinear
+- Fixed Mono SH directions being too strong and clipped where L0 is brighter than 0.5
+
 # v0.15.1
 
 - Fixed the lightmapper failing on some GPUs without ray query support https://github.com/z3y/glim/pull/43

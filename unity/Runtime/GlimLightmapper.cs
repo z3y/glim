@@ -22,6 +22,12 @@ namespace Glim
         MonoSH = 3,
     }
 
+    public enum MonoSHDecode : uint
+    {
+        Linear = 0,
+        Nonlinear = 1,
+    }
+
     public enum MixedLightMode : uint
     {
         BakedIndirect = 0,
@@ -42,6 +48,17 @@ Bakes an additional directional lightmap that stores the dominant incoming light
 Bakes two textures (L0 and Monochromatic luminance of L1). Produces higher-quality directional lighting than Dominant Direction, but requires a shader that supports it."
 )]
         public LightmapMode lightmapMode = LightmapMode.NonDirectional;
+
+        [Tooltip(
+@"Only used by the Mono SH lightmap mode. Has to match the formula your shaders use, otherwise surfaces are too bright or too dark.
+
+- Linear
+L0 + dot(L1, normal).
+
+- Nonlinear
+For shaders with non-linear SH (Geomerics)."
+)]
+        public MonoSHDecode monoSHDecode = MonoSHDecode.Linear;
 
         [Tooltip(
 @"How Mixed lights are baked.
