@@ -32,7 +32,7 @@ The realtime preview uses the same path with `is_preview` set, but creates no li
 
 ### FFI
 
-`src/bindings.rs` and `unity/Editor/Bindings.cs` are mirrored by hand. Structs, enums and signatures have to be changed on both sides together, a mismatch fails silently. Some of the FFI is outside `bindings.rs`, in `pack.rs` (UV packer), `preview_external.rs`, `light_probes.rs`, `mesh.rs`, `lights.rs` and `sh.rs`.
+`src/bindings.rs` and `unity/Editor/Bindings.cs` are mirrored by hand. Structs, enums and signatures have to be changed on both sides together, a mismatch fails silently. Some of the FFI is outside `bindings.rs`, in `pack.rs` (UV packer), `preview_external.rs`, `light_probes.rs`, `conservative_mesh.rs`, `mesh.rs`, `lights.rs` and `sh.rs`.
 
 The library works in a right-handed space. With `CoordinateSystem::Unity`, Z is negated when data is added.
 

@@ -1,11 +1,8 @@
-#if GLIM_BURST
 using System;
 using System.Collections.Generic;
-using Unity.Burst;
+using System.Runtime.InteropServices;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
-using Unity.Jobs;
-using Unity.Mathematics;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -25,6 +22,38 @@ namespace Glim
     // One cache is shared by the albedo and emission atlases of a group so each mesh is only built once.
     public class ConservativeMeshCache : IDisposable
     {
+        const string DLL = "glim";
+
+        [DllImport(DLL)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        private static extern unsafe bool conservative_meshes_expand(ExpandMesh* meshes, uint meshCount);
+
+        // Mirrored in src/conservative_mesh.rs. Pointers of missing attributes are null.
+        [StructLayout(LayoutKind.Sequential)]
+        unsafe struct ExpandMesh
+        {
+            public int* indices;
+            public Vector2* lightmapUV;
+            public Vector3* positions;
+            public Vector3* normals;
+            public Vector4* tangents;
+            public Color* colors;
+            public Vector4* uvs;
+
+            public int* outIndices;
+            public Vector3* outPositions;
+            public Vector3* outNormals;
+            public Vector4* outTangents;
+            public Color* outColors;
+            public Vector4* outUvs;
+
+            public uint vertexCount;
+            public uint triangleCount;
+            public uint uvChannelCount;
+            public Vector2 scale;
+        }
+
+        // Fixed output size per triangle, has to match src/conservative_mesh.rs.
         // A triangle ⊕ square footprint has at most 3 + 4 = 7 sides; one spare slot for float noise.
         const int MaxHullVertices = 8;
         const int MaxHullIndices = (MaxHullVertices - 2) * 3;
@@ -54,9 +83,9 @@ namespace Glim
             return mesh; // null for meshes that can't be expanded
         }
 
-        // Builds all missing expanded meshes at once: source data is read once per mesh, then one
-        // parallel job per (mesh, scale) runs over its triangles, and everything completes together.
-        public void Build(IReadOnlyList<(Mesh mesh, Vector4 lightmapST)> requests)
+        // Builds all missing expanded meshes at once: source data is read once per mesh, then all
+        // triangles are expanded in parallel by the native library.
+        public unsafe void Build(IReadOnlyList<(Mesh mesh, Vector4 lightmapST)> requests)
         {
             var keys = new List<(Mesh, Vector2)>();
             var seen = new HashSet<(Mesh, Vector2)>();
@@ -75,7 +104,7 @@ namespace Glim
 
             var sources = new Dictionary<Mesh, SourceData>();
             var outputs = new OutputData[keys.Count];
-            var handles = new NativeArray<JobHandle>(keys.Count, Allocator.Temp);
+            var expandMeshes = new List<ExpandMesh>(keys.Count);
 
             try
             {
@@ -97,33 +126,37 @@ namespace Glim
                     var output = OutputData.Allocate(source);
                     outputs[i] = output;
 
-                    var job = new ExpandJob
+                    expandMeshes.Add(new ExpandMesh
                     {
-                        indices = source.indices,
-                        lightmapUV = source.lightmapUV,
-                        positions = source.positions,
-                        normals = source.normals,
-                        tangents = source.tangents,
-                        colors = source.colors,
-                        uvs = source.uvs,
-                        vertexCount = source.vertexCount,
-                        uvSlotCount = source.uvChannels.Length,
-                        toTexel = new float2(scale.x, scale.y) * _resolution,
+                        indices = GetPointer(source.indices),
+                        lightmapUV = GetPointer(source.lightmapUV),
+                        positions = GetPointer(source.positions),
+                        normals = GetPointer(source.normals),
+                        tangents = GetPointer(source.tangents),
+                        colors = GetPointer(source.colors),
+                        uvs = GetPointer(source.uvs),
 
-                        outPositions = output.positions,
-                        outNormals = output.normals,
-                        outTangents = output.tangents,
-                        outColors = output.colors,
-                        outUvs = output.uvs,
-                        outIndices = output.indices,
-                        outVertexCount = output.vertexCount,
-                    };
+                        outIndices = GetPointer(output.indices),
+                        outPositions = GetPointer(output.positions),
+                        outNormals = GetPointer(output.normals),
+                        outTangents = GetPointer(output.tangents),
+                        outColors = GetPointer(output.colors),
+                        outUvs = GetPointer(output.uvs),
 
-                    handles[i] = job.Schedule(source.triangleCount, 64);
+                        vertexCount = (uint)source.vertexCount,
+                        triangleCount = (uint)source.triangleCount,
+                        uvChannelCount = (uint)source.uvChannels.Length,
+                        scale = scale * _resolution,
+                    });
                 }
 
-                JobHandle.ScheduleBatchedJobs();
-                JobHandle.CompleteAll(handles);
+                fixed (ExpandMesh* ptr = expandMeshes.ToArray())
+                {
+                    if (!conservative_meshes_expand(ptr, (uint)expandMeshes.Count))
+                    {
+                        throw new Exception("Bake failed, could not create the conservative meshes");
+                    }
+                }
 
                 for (int i = 0; i < keys.Count; i++)
                 {
@@ -134,12 +167,14 @@ namespace Glim
             }
             finally
             {
-                // make sure nothing is still reading before freeing, even on an exception
-                JobHandle.CompleteAll(handles);
-                handles.Dispose();
                 foreach (var output in outputs) output.Dispose();
                 foreach (var source in sources.Values) source.Dispose();
             }
+        }
+
+        static unsafe T* GetPointer<T>(NativeArray<T> array) where T : unmanaged
+        {
+            return array.Length > 0 ? (T*)array.GetUnsafePtr() : null;
         }
 
         static Mesh CreateMesh(Mesh src, in SourceData source, in OutputData output)
@@ -152,13 +187,13 @@ namespace Glim
             };
 
             int vc = output.vertexCount;
-            dst.SetVertices(output.positions.Reinterpret<Vector3>());
-            if (output.normals.Length > 0) dst.SetNormals(output.normals.Reinterpret<Vector3>());
-            if (output.tangents.Length > 0) dst.SetTangents(output.tangents.Reinterpret<Vector4>());
-            if (output.colors.Length > 0) dst.SetColors(output.colors.Reinterpret<Color>());
+            dst.SetVertices(output.positions);
+            if (output.normals.Length > 0) dst.SetNormals(output.normals);
+            if (output.tangents.Length > 0) dst.SetTangents(output.tangents);
+            if (output.colors.Length > 0) dst.SetColors(output.colors);
             for (int slot = 0; slot < source.uvChannels.Length; slot++)
             {
-                dst.SetUVs(source.uvChannels[slot], output.uvs.GetSubArray(slot * vc, vc).Reinterpret<Vector4>());
+                dst.SetUVs(source.uvChannels[slot], output.uvs.GetSubArray(slot * vc, vc));
             }
 
             dst.subMeshCount = source.submeshTriangleStart.Length;
@@ -198,13 +233,13 @@ namespace Glim
             public int[] submeshTriangleStart;
             public int[] submeshTriangleCount;
 
-            public NativeArray<float2> lightmapUV;
-            public NativeArray<float3> positions;
-            public NativeArray<float3> normals;  // empty if missing
-            public NativeArray<float4> tangents; // empty if missing
-            public NativeArray<float4> colors;   // empty if missing
-            public NativeArray<float4> uvs;      // [slot * vertexCount + v], one slot per present channel
-            public int[] uvChannels;             // slot -> uv channel
+            public NativeArray<Vector2> lightmapUV;
+            public NativeArray<Vector3> positions;
+            public NativeArray<Vector3> normals;  // empty if missing
+            public NativeArray<Vector4> tangents; // empty if missing
+            public NativeArray<Color> colors;    // empty if missing
+            public NativeArray<Vector4> uvs;     // [slot * vertexCount + v], one slot per present channel
+            public int[] uvChannels;            // slot -> uv channel
 
             public static SourceData Read(Mesh mesh)
             {
@@ -223,23 +258,23 @@ namespace Glim
                 int vc = data.vertexCount;
                 result.vertexCount = vc;
 
-                result.lightmapUV = new NativeArray<float2>(vc, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-                data.GetUVs(lightmapChannel, result.lightmapUV.Reinterpret<Vector2>());
+                result.lightmapUV = new NativeArray<Vector2>(vc, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+                data.GetUVs(lightmapChannel, result.lightmapUV);
 
-                result.positions = new NativeArray<float3>(vc, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-                data.GetVertices(result.positions.Reinterpret<Vector3>());
+                result.positions = new NativeArray<Vector3>(vc, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+                data.GetVertices(result.positions);
 
                 bool hasNormals = data.HasVertexAttribute(VertexAttribute.Normal);
-                result.normals = new NativeArray<float3>(hasNormals ? vc : 0, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-                if (hasNormals) data.GetNormals(result.normals.Reinterpret<Vector3>());
+                result.normals = new NativeArray<Vector3>(hasNormals ? vc : 0, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+                if (hasNormals) data.GetNormals(result.normals);
 
                 bool hasTangents = data.HasVertexAttribute(VertexAttribute.Tangent);
-                result.tangents = new NativeArray<float4>(hasTangents ? vc : 0, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-                if (hasTangents) data.GetTangents(result.tangents.Reinterpret<Vector4>());
+                result.tangents = new NativeArray<Vector4>(hasTangents ? vc : 0, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+                if (hasTangents) data.GetTangents(result.tangents);
 
                 bool hasColors = data.HasVertexAttribute(VertexAttribute.Color);
-                result.colors = new NativeArray<float4>(hasColors ? vc : 0, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-                if (hasColors) data.GetColors(result.colors.Reinterpret<Color>());
+                result.colors = new NativeArray<Color>(hasColors ? vc : 0, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+                if (hasColors) data.GetColors(result.colors);
 
                 var channels = new List<int>(MaxUVChannels);
                 for (int c = 0; c < MaxUVChannels; c++)
@@ -247,10 +282,10 @@ namespace Glim
                     if (data.HasVertexAttribute(VertexAttribute.TexCoord0 + c)) channels.Add(c);
                 }
                 result.uvChannels = channels.ToArray();
-                result.uvs = new NativeArray<float4>(vc * channels.Count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+                result.uvs = new NativeArray<Vector4>(vc * channels.Count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
                 for (int slot = 0; slot < channels.Count; slot++)
                 {
-                    data.GetUVs(channels[slot], result.uvs.GetSubArray(slot * vc, vc).Reinterpret<Vector4>());
+                    data.GetUVs(channels[slot], result.uvs.GetSubArray(slot * vc, vc));
                 }
 
                 int submeshCount = data.subMeshCount;
@@ -318,28 +353,28 @@ namespace Glim
         {
             public bool allocated;
             public int vertexCount;
-            public NativeArray<float3> positions;
-            public NativeArray<float3> normals;
-            public NativeArray<float4> tangents;
-            public NativeArray<float4> colors;
-            public NativeArray<float4> uvs;
+            public NativeArray<Vector3> positions;
+            public NativeArray<Vector3> normals;
+            public NativeArray<Vector4> tangents;
+            public NativeArray<Color> colors;
+            public NativeArray<Vector4> uvs;
             public NativeArray<int> indices;
 
             public static OutputData Allocate(in SourceData source)
             {
                 int vc = source.triangleCount * MaxHullVertices;
 
-                // cleared memory: unused hull slots stay zeroed and are never referenced
+                // every element is written by the native library, unused hull slots are zeroed there
                 return new OutputData
                 {
                     allocated = true,
                     vertexCount = vc,
-                    positions = new NativeArray<float3>(vc, Allocator.TempJob),
-                    normals = new NativeArray<float3>(source.normals.Length > 0 ? vc : 0, Allocator.TempJob),
-                    tangents = new NativeArray<float4>(source.tangents.Length > 0 ? vc : 0, Allocator.TempJob),
-                    colors = new NativeArray<float4>(source.colors.Length > 0 ? vc : 0, Allocator.TempJob),
-                    uvs = new NativeArray<float4>(vc * source.uvChannels.Length, Allocator.TempJob),
-                    indices = new NativeArray<int>(source.triangleCount * MaxHullIndices, Allocator.TempJob),
+                    positions = new NativeArray<Vector3>(vc, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
+                    normals = new NativeArray<Vector3>(source.normals.Length > 0 ? vc : 0, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
+                    tangents = new NativeArray<Vector4>(source.tangents.Length > 0 ? vc : 0, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
+                    colors = new NativeArray<Color>(source.colors.Length > 0 ? vc : 0, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
+                    uvs = new NativeArray<Vector4>(vc * source.uvChannels.Length, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
+                    indices = new NativeArray<int>(source.triangleCount * MaxHullIndices, Allocator.TempJob, NativeArrayOptions.UninitializedMemory),
                 };
             }
 
@@ -353,204 +388,5 @@ namespace Glim
                 if (indices.IsCreated) indices.Dispose();
             }
         }
-
-        // One triangle per iteration. Each triangle owns a fixed slot of MaxHullVertices vertices and
-        // MaxHullIndices indices in the output, so iterations never touch each other's data.
-        [BurstCompile(CompileSynchronously = true)]
-        unsafe struct ExpandJob : IJobParallelFor
-        {
-            [ReadOnly] public NativeArray<int> indices;
-            [ReadOnly] public NativeArray<float2> lightmapUV;
-            [ReadOnly] public NativeArray<float3> positions;
-            [ReadOnly] public NativeArray<float3> normals;
-            [ReadOnly] public NativeArray<float4> tangents;
-            [ReadOnly] public NativeArray<float4> colors;
-            [ReadOnly] public NativeArray<float4> uvs;
-            public int vertexCount;
-            public int uvSlotCount;
-            public float2 toTexel;
-
-            [WriteOnly, NativeDisableParallelForRestriction] public NativeArray<float3> outPositions;
-            [WriteOnly, NativeDisableParallelForRestriction] public NativeArray<float3> outNormals;
-            [WriteOnly, NativeDisableParallelForRestriction] public NativeArray<float4> outTangents;
-            [WriteOnly, NativeDisableParallelForRestriction] public NativeArray<float4> outColors;
-            [WriteOnly, NativeDisableParallelForRestriction] public NativeArray<float4> outUvs;
-            [WriteOnly, NativeDisableParallelForRestriction] public NativeArray<int> outIndices;
-            public int outVertexCount;
-
-            public void Execute(int tri)
-            {
-                int baseV = tri * MaxHullVertices;
-                int baseI = tri * MaxHullIndices;
-
-                // default to degenerate triangles; overwritten below for the real fan
-                for (int k = 0; k < MaxHullIndices; k++)
-                {
-                    outIndices[baseI + k] = baseV;
-                }
-
-                int i0 = indices[tri * 3];
-                int i1 = indices[tri * 3 + 1];
-                int i2 = indices[tri * 3 + 2];
-
-                float2 p0 = lightmapUV[i0] * toTexel;
-                float2 p1 = lightmapUV[i1] * toTexel;
-                float2 p2 = lightmapUV[i2] * toTexel;
-
-                float area = Cross(p1 - p0, p2 - p0);
-                if (math.abs(area) < 1e-8f)
-                {
-                    return; // degenerate in lightmap space
-                }
-                float invArea = 1f / area;
-
-                float2* corners = stackalloc float2[12];
-                float2* hull = stackalloc float2[24];
-
-                AddHalfTexelCorners(corners, 0, p0);
-                AddHalfTexelCorners(corners, 4, p1);
-                AddHalfTexelCorners(corners, 8, p2);
-
-                int hullCount = ConvexHull(corners, 12, hull);
-                if (hullCount < 3)
-                {
-                    return;
-                }
-                hullCount = math.min(hullCount, MaxHullVertices);
-
-                // hull is CCW; keep the original triangle's winding in case the pass culls
-                bool reverse = area < 0f;
-
-                for (int k = 0; k < hullCount; k++)
-                {
-                    float2 q = hull[reverse ? hullCount - 1 - k : k];
-
-                    // barycentrics of q relative to the original triangle (negative = extrapolation)
-                    float w1 = Cross(q - p0, p2 - p0) * invArea;
-                    float w2 = Cross(p1 - p0, q - p0) * invArea;
-                    float w0 = 1f - w1 - w2;
-
-                    int v = baseV + k;
-
-                    outPositions[v] = positions[i0] * w0 + positions[i1] * w1 + positions[i2] * w2;
-
-                    if (normals.Length > 0)
-                    {
-                        float3 n = normals[i0] * w0 + normals[i1] * w1 + normals[i2] * w2;
-                        outNormals[v] = math.normalizesafe(n, normals[i0]);
-                    }
-
-                    if (tangents.Length > 0)
-                    {
-                        float4 t = tangents[i0] * w0 + tangents[i1] * w1 + tangents[i2] * w2;
-                        float3 t3 = math.normalizesafe(t.xyz, tangents[i0].xyz);
-                        outTangents[v] = new float4(t3, tangents[i0].w);
-                    }
-
-                    if (colors.Length > 0)
-                    {
-                        outColors[v] = colors[i0] * w0 + colors[i1] * w1 + colors[i2] * w2;
-                    }
-
-                    for (int slot = 0; slot < uvSlotCount; slot++)
-                    {
-                        int src = slot * vertexCount;
-                        outUvs[slot * outVertexCount + v] =
-                            uvs[src + i0] * w0 + uvs[src + i1] * w1 + uvs[src + i2] * w2;
-                    }
-                }
-
-                // fan-triangulate the convex footprint
-                for (int k = 1; k + 1 < hullCount; k++)
-                {
-                    int o = baseI + (k - 1) * 3;
-                    outIndices[o] = baseV;
-                    outIndices[o + 1] = baseV + k;
-                    outIndices[o + 2] = baseV + k + 1;
-                }
-            }
-
-            static float Cross(float2 a, float2 b)
-            {
-                return a.x * b.y - a.y * b.x;
-            }
-
-            static void AddHalfTexelCorners(float2* corners, int start, float2 p)
-            {
-                corners[start + 0] = p + new float2(-0.5f, -0.5f);
-                corners[start + 1] = p + new float2(0.5f, -0.5f);
-                corners[start + 2] = p + new float2(-0.5f, 0.5f);
-                corners[start + 3] = p + new float2(0.5f, 0.5f);
-            }
-
-            // Andrew's monotone chain. Sorts points in place, writes the CCW hull (no repeated last point)
-            // and returns its vertex count. hull must have room for 2 * count points.
-            static int ConvexHull(float2* points, int count, float2* hull)
-            {
-                for (int i = 1; i < count; i++)
-                {
-                    float2 p = points[i];
-                    int j = i - 1;
-                    while (j >= 0 && (points[j].x > p.x || (points[j].x == p.x && points[j].y > p.y)))
-                    {
-                        points[j + 1] = points[j];
-                        j--;
-                    }
-                    points[j + 1] = p;
-                }
-
-                int k = 0;
-                for (int i = 0; i < count; i++)
-                {
-                    while (k >= 2 && Cross(hull[k - 1] - hull[k - 2], points[i] - hull[k - 2]) <= 0f) k--;
-                    hull[k++] = points[i];
-                }
-                for (int i = count - 2, lower = k + 1; i >= 0; i--)
-                {
-                    while (k >= lower && Cross(hull[k - 1] - hull[k - 2], points[i] - hull[k - 2]) <= 0f) k--;
-                    hull[k++] = points[i];
-                }
-                return k - 1;
-            }
-        }
     }
 }
-#else
-using System;
-using System.Collections.Generic;
-using UnityEngine;
-
-namespace Glim
-{
-    // Without Burst the conservative pass is skipped entirely: building the expanded meshes in managed
-    // code is too slow to be worth it. The meta atlases are still rendered with the jittered passes only.
-    public class ConservativeMeshCache : IDisposable
-    {
-        bool _logged;
-
-        public ConservativeMeshCache(int resolution)
-        {
-        }
-
-        public void Build(IReadOnlyList<(Mesh mesh, Vector4 lightmapST)> requests)
-        {
-            if (_logged || requests.Count == 0)
-            {
-                return;
-            }
-
-            _logged = true;
-            Debug.LogError("[Glim] Burst (com.unity.burst) is not installed. Skipping conservative rasterization of the meta atlases; thin triangles may leave holes in albedo and emission.");
-        }
-
-        public Mesh Get(Mesh src, Vector4 lightmapST)
-        {
-            return null;
-        }
-
-        public void Dispose()
-        {
-        }
-    }
-}
-#endif

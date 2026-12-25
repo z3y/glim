@@ -291,7 +291,7 @@ namespace Glim
                 });
             }
 
-            // Build every missing expanded mesh in one batch of parallel Burst jobs.
+            // Build every missing expanded mesh in one parallel batch.
             if (conservativeMeshes != null)
             {
                 var requests = new List<(Mesh, Vector4)>(items.Count);

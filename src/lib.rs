@@ -47,6 +47,7 @@ mod bindings;
 mod buffer;
 mod camera;
 mod compute_shader;
+mod conservative_mesh;
 mod cwbvh;
 mod light_probes;
 mod light_tree;
