@@ -1,15 +1,20 @@
 use glam::Vec3;
 use std::{
     any::Any,
+    collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
-    ptr::{null, null_mut},
+    ptr::null_mut,
     slice,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use crate::{
-    Glim, LOG_CALLBACK, LightmapGroup, PreviewBackend, initialize_render,
+    Glim, LightmapGroup, PreviewBackend,
+    job::panic_message,
     lights::Light,
     mesh::{FfiMesh, Mesh},
     sh::SHProbeL2,
@@ -32,9 +37,6 @@ pub struct GlimConfig {
 
     pub camera_position: Vec3,
     pub camera_forward: Vec3,
-
-    pub log_callback: LogCallback,
-    pub lightprobes_read_callback: LightprobesReadCallback,
 
     pub probe_samples: u32,
     pub light_falloff: LightFalloffType,
@@ -80,10 +82,10 @@ pub enum MonoShDecode {
 }
 
 #[repr(u32)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LogType {
     Info = 0,
     Error = 1,
-    Progress = 2,
 }
 
 #[repr(C)]
@@ -94,34 +96,13 @@ pub struct FfiString {
 }
 
 impl FfiString {
+    #[cfg(test)]
     pub fn new(value: &str) -> Self {
         Self {
             raw: value.as_ptr(),
             length: value.len() as u32,
         }
     }
-
-    pub fn null() -> Self {
-        Self {
-            raw: null(),
-            length: 0,
-        }
-    }
-
-    pub fn from(self) -> &'static str {
-        if self.raw.is_null() {
-            return "";
-        }
-        unsafe {
-            let slice = std::slice::from_raw_parts(self.raw, self.length as usize);
-            std::str::from_utf8_unchecked(slice)
-        }
-    }
-
-    pub const EMPTY: FfiString = FfiString {
-        raw: "".as_ptr(),
-        length: 0,
-    };
 
     pub fn to_string(self) -> String {
         if self.raw.is_null() {
@@ -135,49 +116,67 @@ impl FfiString {
     }
 }
 
-#[repr(C)]
-pub struct Log {
-    pub ty: LogType,
-    pub progress: f32,
-    pub message: FfiString,
-}
+static LOG_MESSAGES: Mutex<VecDeque<(LogType, String)>> = Mutex::new(VecDeque::new());
+static LOG_PROGRESS: AtomicU32 = AtomicU32::new(0);
+
+/// Messages are queued until the embedding application reads them with `app_next_log`
+pub struct Log;
 
 impl Log {
-    pub fn msg(message: &str) {
-        let msg = Self {
-            ty: LogType::Info,
-            progress: -1.0,
-            message: FfiString::new(message),
-        };
-        (unsafe { LOG_CALLBACK })(msg);
+    fn push(ty: LogType, message: &str) {
+        if cfg!(test) {
+            println!("{ty:?}: {message}");
+        }
+
+        LOG_MESSAGES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back((ty, message.to_owned()));
     }
 
-    pub fn progress(progress: f32) {
-        let msg = Self {
-            ty: LogType::Progress,
-            progress,
-            message: FfiString::EMPTY,
-        };
-        (unsafe { LOG_CALLBACK })(msg);
+    pub fn msg(message: &str) {
+        Self::push(LogType::Info, message);
     }
 
     pub fn error(message: &str) {
-        let msg = Self {
-            ty: LogType::Error,
-            progress: -1.0,
-            message: FfiString::new(message),
-        };
-        (unsafe { LOG_CALLBACK })(msg);
+        Self::push(LogType::Error, message);
+    }
+
+    pub fn progress(progress: f32) {
+        LOG_PROGRESS.store(progress.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn current_progress() -> f32 {
+        f32::from_bits(LOG_PROGRESS.load(Ordering::Relaxed))
     }
 }
 
-pub type LogCallback = extern "C" fn(data: Log);
-pub type LightprobesReadCallback = extern "C" fn(data: LightprobesReadbackData);
+/// Removes the oldest log message and writes it into `buffer` as UTF-8, cut off if it doesn't fit.
+/// Returns the length in bytes or -1 if there are no messages.
+#[unsafe(no_mangle)]
+pub extern "C" fn app_next_log(ty: *mut LogType, buffer: *mut u8, capacity: u32) -> i32 {
+    if ty.is_null() || buffer.is_null() {
+        return -1;
+    }
 
-#[repr(C)]
-pub struct LightprobesReadbackData {
-    pub probes: *const SHProbeL2,
-    pub pixels_count: u32,
+    let next = LOG_MESSAGES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .pop_front();
+    let Some((message_ty, message)) = next else {
+        return -1;
+    };
+
+    let mut length = message.len().min(capacity as usize);
+    while !message.is_char_boundary(length) {
+        length -= 1;
+    }
+
+    unsafe {
+        *ty = message_ty;
+        std::ptr::copy_nonoverlapping(message.as_ptr(), buffer, length);
+    }
+    length as i32
 }
 
 #[repr(C)]
@@ -217,39 +216,9 @@ pub enum LightFalloffType {
     UnityBuiltIn = 1,
 }
 
-fn handle_unwind_error(log_callback: LogCallback, err: Box<dyn Any + Send>) {
-    let error_msg: &str = if let Some(s) = err.downcast_ref::<&str>() {
-        *s
-    } else if let Some(s) = err.downcast_ref::<String>() {
-        s.as_str()
-    } else {
-        "Unknown panic payload type"
-    };
-
-    let message = FfiString::new(error_msg);
-    let data = Log {
-        ty: LogType::Error,
-        progress: -1.0,
-        message,
-    };
-
-    (log_callback)(data);
-}
-
-// Atomic bool so compiler can be happy
-static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
-
-pub static LIGHT_UPDATE_REQUESTED: AtomicBool = AtomicBool::new(false);
-
-pub static LIGHT_UPDATE_READY: AtomicBool = AtomicBool::new(false);
-
-pub fn is_cancelled() -> bool {
-    CANCEL_REQUESTED.load(Ordering::Relaxed)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn app_request_cancel() {
-    CANCEL_REQUESTED.store(true, Ordering::Relaxed);
+fn setup_failed(app: &mut Glim, err: Box<dyn Any + Send>) {
+    Log::error(&panic_message(err));
+    app.setup_failed = true;
 }
 
 /// Writes the names of all Vulkan devices into `buffer`, separated by '\n', in the order used by
@@ -271,6 +240,8 @@ pub extern "C" fn app_list_vulkan_devices(buffer: *mut u8, buffer_length: u32) -
     bytes.len() as u32
 }
 
+/// Creates the Vulkan device, the scene is added after with the `app_add_` functions.
+/// Returns null on failure, the reason is logged.
 #[unsafe(no_mangle)]
 pub extern "C" fn app_new(config: GlimConfig, output_dir: FfiString) -> *mut Glim {
     app_new_with_backend(config, output_dir, PreviewBackend::External)
@@ -288,21 +259,19 @@ fn app_new_with_backend(
     output_dir: FfiString,
     backend: PreviewBackend,
 ) -> *mut Glim {
-    CANCEL_REQUESTED.store(false, Ordering::Relaxed);
-    LIGHT_UPDATE_READY.store(false, Ordering::Relaxed);
-    LIGHT_UPDATE_REQUESTED.store(false, Ordering::Relaxed);
+    Log::progress(0.0);
 
     let result = catch_unwind(AssertUnwindSafe(|| {
         let output_dir = PathBuf::from(output_dir.to_string());
-        let app = Glim::new(config.clone(), output_dir, backend);
+        let app = Glim::new(config, output_dir, backend);
         Box::into_raw(Box::new(app))
     }));
 
     match result {
         Ok(val) => val,
         Err(err) => {
-            handle_unwind_error(config.log_callback, err);
-            null_mut() as *mut Glim
+            Log::error(&panic_message(err));
+            null_mut()
         }
     }
 }
@@ -345,7 +314,7 @@ pub extern "C" fn app_add_mesh(app: *mut Glim, mesh: FfiMesh) {
     }));
 
     if let Err(err) = result {
-        handle_unwind_error(app.config.log_callback, err);
+        setup_failed(app, err);
     }
 }
 
@@ -358,55 +327,13 @@ pub extern "C" fn app_add_light(app: *mut Glim, mut light: Light) {
     let app = unsafe { &mut *app };
 
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let system = app.config.coordinate_system;
-        system.transform(&mut light.position);
-        system.transform(&mut light.direction);
-        system.transform(&mut light.up);
-
-        light.direction = Vec3::ZERO - light.direction; // ??
-        light.shadow_radius_or_angle = light.shadow_radius_or_angle.max(0.0);
+        light.transform(app.config.coordinate_system);
         app.cpu_lights.push(light);
     }));
 
     if let Err(err) = result {
-        handle_unwind_error(app.config.log_callback, err);
+        setup_failed(app, err);
     }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn app_clear_lights(app: *mut Glim) -> bool {
-    if app.is_null() {
-        return false;
-    }
-
-    if !LIGHT_UPDATE_READY.load(Ordering::Acquire) {
-        return false;
-    }
-
-    if LIGHT_UPDATE_REQUESTED.load(Ordering::Acquire) {
-        return false;
-    }
-
-    let app = unsafe { &mut *app };
-
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        app.cpu_lights.clear();
-    }));
-
-    if let Err(err) = result {
-        handle_unwind_error(app.config.log_callback, err);
-    }
-
-    true
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn app_upload_lights(app: *mut Glim) {
-    if app.is_null() {
-        return;
-    }
-
-    LIGHT_UPDATE_REQUESTED.store(true, Ordering::Relaxed);
 }
 
 #[unsafe(no_mangle)]
@@ -451,7 +378,7 @@ pub extern "C" fn app_add_lightmap_group(
     }));
 
     if let Err(err) = result {
-        handle_unwind_error(app.config.log_callback, err);
+        setup_failed(app, err);
     }
 }
 
@@ -475,7 +402,7 @@ pub extern "C" fn app_add_light_cookie(
     }));
 
     if let Err(err) = result {
-        handle_unwind_error(app.config.log_callback, err);
+        setup_failed(app, err);
     }
 }
 
@@ -499,24 +426,7 @@ pub extern "C" fn app_add_alpha_texture(
     }));
 
     if let Err(err) = result {
-        handle_unwind_error(app.config.log_callback, err);
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn app_run(app: *mut Glim) {
-    if app.is_null() {
-        return;
-    }
-
-    let app = unsafe { &mut *app };
-
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        initialize_render(app);
-    }));
-
-    if let Err(err) = result {
-        handle_unwind_error(app.config.log_callback, err);
+        setup_failed(app, err);
     }
 }
 
@@ -542,7 +452,7 @@ pub extern "C" fn app_add_probe(app: *mut Glim, mut position: Vec3, radius: f32)
     }));
 
     if let Err(err) = result {
-        handle_unwind_error(app.config.log_callback, err);
+        setup_failed(app, err);
     }
 }
 
@@ -566,26 +476,19 @@ pub extern "C" fn app_set_skybox(
     }));
 
     if let Err(err) = result {
-        handle_unwind_error(app.config.log_callback, err);
+        setup_failed(app, err);
     }
 }
 
+/// Only for an app that wasn't started, `app_start` takes ownership of it
 #[unsafe(no_mangle)]
 pub extern "C" fn app_destroy(app: *mut Glim) {
     if app.is_null() {
         return;
     }
 
-    let app = unsafe { &mut *app };
-
-    let callback = app.config.log_callback;
-
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        // Take ownership back from the pointer and let Box drop it
-        let mut _app = unsafe { Box::from_raw(app) };
-    }));
-
-    if let Err(err) = result {
-        handle_unwind_error(callback, err);
+    let app = unsafe { Box::from_raw(app) };
+    if let Err(err) = catch_unwind(AssertUnwindSafe(move || drop(app))) {
+        Log::error(&panic_message(err));
     }
 }

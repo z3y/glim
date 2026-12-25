@@ -5,13 +5,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
 use std::mem;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Instant;
 use std::time::Duration;
 
 use crate::bindings::*;
 use crate::buffer::Buffer;
 use crate::camera::InitializePreviewPushConstants;
+use crate::job::JobShared;
 use crate::lights::LightType;
 use crate::mesh::GEOMETRIES_VARIANTS;
 use crate::meta::{MetaType, write_unity_texture_meta};
@@ -49,6 +50,7 @@ mod camera;
 mod compute_shader;
 mod conservative_mesh;
 mod cwbvh;
+mod job;
 mod light_probes;
 mod light_tree;
 mod lights;
@@ -82,23 +84,12 @@ pub enum PreviewBackend {
     Window,
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn default_logger(data: Log) {
-    match data.ty {
-        LogType::Info => println!("Message: {}", data.message.from()),
-        LogType::Error => panic!("Error: {}", data.message.from()),
-        LogType::Progress => {
-            use std::io::{self, Write};
-            print!("\rProgress: {:.1}%\x1B[K", data.progress * 100.0);
-            let _ = io::stdout().flush();
-        }
-    }
-}
-
-pub static mut LOG_CALLBACK: LogCallback = default_logger;
-
 pub struct Glim {
     pub config: GlimConfig,
+    /// shared with the thread that started the bake
+    pub job: Arc<JobShared>,
+    /// something couldn't be added, the job fails when started
+    pub setup_failed: bool,
     pub vk: VulkanContext,
     pub preview_host: Option<Box<dyn PreviewHost>>,
 
@@ -152,10 +143,14 @@ pub struct Glim {
     pub primitive_to_leaf: Buffer,
 }
 
+// Moved to the render thread once by app_start, nothing else has access to it after that.
+// Preview hosts that can't be moved return true in PreviewHost::bound_to_thread.
+unsafe impl Send for Glim {}
+
 impl Drop for Glim {
     fn drop(&mut self) {
         if let Some(mut host) = self.preview_host.take() {
-            unsafe { self.vk.device.device_wait_idle().unwrap() };
+            let _ = unsafe { self.vk.device.device_wait_idle() };
             host.destroy(&mut self.vk);
         }
 
@@ -436,6 +431,10 @@ fn initialize_render(app: &mut Glim) {
         &app.config,
     );
 
+    if app.job.is_cancelled() {
+        return;
+    }
+
     match &app.gpu_mesh.acceleration_structure {
         mesh::AccelerationStructureType::RayQuery(vulkan_as) => {
             app.tlas = create_tlas(&app.vk, &vulkan_as)
@@ -705,11 +704,9 @@ fn render_preview(app: &mut Glim) {
 
     let hardware_rt = app.config.hardware_rt && app.vk.as_device.is_some();
 
-    LIGHT_UPDATE_READY.store(true, Ordering::Release);
-
     loop {
         let frame = host.begin_frame();
-        if frame.close {
+        if frame.close || app.job.is_cancelled() {
             break;
         }
 
@@ -737,13 +734,14 @@ fn render_preview(app: &mut Glim) {
             None => update_camera(app, &frame.input, delta_time),
         }
 
-        if LIGHT_UPDATE_REQUESTED.load(Ordering::Acquire) {
-            let changed = app.upload_lights();
-            if changed {
-                app.preview_initialized = false;
+        if let Some(lights) = app.job.take_lights() {
+            // the buffers are created with the initial count
+            if lights.len() == app.cpu_lights.len() {
+                app.cpu_lights = lights;
+                if app.upload_lights() {
+                    app.preview_initialized = false;
+                }
             }
-            push.light_count = app.cpu_lights.len() as u32;
-            push.lights = app.gpu_lights.gpu_address;
         }
 
         let (width, height) = host.size(&app.vk);
@@ -1159,8 +1157,6 @@ impl LightmapGroup {
 
 impl Glim {
     pub fn new(config: GlimConfig, output_dir: PathBuf, backend: PreviewBackend) -> Glim {
-        unsafe { LOG_CALLBACK = config.log_callback };
-
         let preview_width = config.preview_settings.width;
         let preview_height = config.preview_settings.height;
 
@@ -1297,6 +1293,8 @@ impl Glim {
             vk,
             meshes,
             preview_host,
+            job: Arc::new(JobShared::new(config.coordinate_system)),
+            setup_failed: false,
             config: config,
             cpu_lights: Vec::new(),
             cpu_lights_source_index: Vec::new(),
@@ -1355,7 +1353,6 @@ impl Glim {
 
     fn upload_lights(&mut self) -> bool {
         if self.cpu_lights.len() == 0 {
-            LIGHT_UPDATE_REQUESTED.store(false, Ordering::Relaxed);
             return false;
         }
 
@@ -1364,7 +1361,6 @@ impl Glim {
         let fingerprint = h.finish();
 
         if self.cpu_lights_hash == fingerprint {
-            LIGHT_UPDATE_REQUESTED.store(false, Ordering::Relaxed);
             return false;
         }
 
@@ -1416,7 +1412,6 @@ impl Glim {
 
         self.cpu_lights_hash = fingerprint;
 
-        LIGHT_UPDATE_REQUESTED.store(false, Ordering::Relaxed);
         true
     }
 
@@ -1508,7 +1503,7 @@ fn save_tga(path: &PathBuf, w: usize, h: usize, pixels: &[Vec4], alpha: bool) ->
 }
 
 fn bake_shadowmasks(app: &mut Glim, texels: &Texels, buffer: &mut Vec<Vec4>) {
-    if is_cancelled() {
+    if app.job.is_cancelled() {
         return;
     }
 
@@ -1614,6 +1609,9 @@ fn bake_shadowmasks(app: &mut Glim, texels: &Texels, buffer: &mut Vec<Vec4>) {
     let start = Instant::now();
 
     for sample_index in 0..shadowmask_samples {
+        if app.job.is_cancelled() {
+            break;
+        }
         push.sample_index = sample_index;
         let push_bytes = as_bytes(&push);
 
@@ -1696,7 +1694,7 @@ fn bake_shadowmasks(app: &mut Glim, texels: &Texels, buffer: &mut Vec<Vec4>) {
         let settings = &group.settings;
         let resolution = settings.width as usize;
 
-        if settings.discard {
+        if settings.discard || app.job.is_cancelled() {
             continue;
         }
 
@@ -1813,7 +1811,7 @@ fn init_samples(app: &Glim, visibility_texels_count: usize) {
 }
 
 fn bake_direct_emission(app: &mut Glim, visibility_texels_count: usize, lightmap: &Buffer) {
-    if is_cancelled() {
+    if app.job.is_cancelled() {
         return;
     }
 
@@ -1877,7 +1875,7 @@ fn bake_direct_emission(app: &mut Glim, visibility_texels_count: usize, lightmap
     let start = Instant::now();
 
     for sample_index in 0..push.max_samples {
-        if is_cancelled() {
+        if app.job.is_cancelled() {
             break;
         }
         push.sample_index = sample_index;
@@ -1996,7 +1994,7 @@ fn bake_direct_lights(
     let start = Instant::now();
 
     for sample_index in 0..samples {
-        if is_cancelled() {
+        if app.job.is_cancelled() {
             break;
         }
         push.sample_index = sample_index;
@@ -2158,7 +2156,7 @@ fn bake_indirect(
         Log::msg(&message);
 
         for sample_index in 0..samples {
-            if is_cancelled() {
+            if app.job.is_cancelled() {
                 break 'bounces;
             }
             push.sample_index = sample_index;
@@ -2307,7 +2305,7 @@ fn bake_light_probes(
         return;
     }
 
-    if is_cancelled() {
+    if app.job.is_cancelled() {
         return;
     }
 
@@ -2399,7 +2397,7 @@ fn bake_light_probes(
     let start = Instant::now();
 
     for sample_index in 0..app.config.probe_samples {
-        if is_cancelled() {
+        if app.job.is_cancelled() {
             break;
         }
         push.sample_index = sample_index;
@@ -2480,12 +2478,14 @@ fn bake_light_probes(
         }
     }
 
-    let readback_data = LightprobesReadbackData {
-        probes: staging_buffer_light_probes.ptr as *const SHProbeL2,
-        pixels_count: app.probes.len() as u32,
+    let probes = unsafe {
+        std::slice::from_raw_parts(
+            staging_buffer_light_probes.ptr as *const SHProbeL2,
+            app.probes.len(),
+        )
     };
+    app.job.set_probes(probes.to_vec());
 
-    (app.config.lightprobes_read_callback)(readback_data);
     shader.destroy(&app.vk);
     staging_buffer_light_probes.destroy(&app.vk);
     probes_buffer.destroy(&app.vk);
@@ -2719,7 +2719,7 @@ fn render_lightmaps(app: &mut Glim) {
             continue;
         }
 
-        if is_cancelled() {
+        if app.job.is_cancelled() {
             continue;
         }
 

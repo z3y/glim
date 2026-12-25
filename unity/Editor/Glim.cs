@@ -141,6 +141,11 @@ namespace Glim
         // environment lighting source (skybox, gradient or color), used for baking
         public Color[] ambientPixels;
 
+        public static string GetOutputDir(Scene scene)
+        {
+            return Path.Combine(Path.GetDirectoryName(scene.path), scene.name);
+        }
+
         private static int GetDepth(Transform t)
         {
             int depth = 0;
@@ -175,7 +180,7 @@ namespace Glim
             scene = SceneManager.GetActiveScene();
             var rootObjects = scene.GetRootGameObjects().Where(x => x.activeInHierarchy);
 
-            this.outputDir = Path.Combine(Path.GetDirectoryName(scene.path), scene.name);
+            this.outputDir = GetOutputDir(scene);
             if (!AssetDatabase.IsValidFolder(this.outputDir))
             {
                 AssetDatabase.CreateFolder(Path.GetDirectoryName(scene.path), scene.name);

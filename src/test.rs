@@ -7,7 +7,7 @@ mod tests {
     use image::codecs::openexr::OpenExrEncoder;
     use image::{ExtendedColorType, ImageEncoder};
 
-    use crate::bindings::*;
+    use crate::job::*;
     use crate::lights::LightType;
     use crate::mesh::FfiMesh;
     use crate::pack::UVPacker;
@@ -65,8 +65,6 @@ mod tests {
             preview_settings,
             camera_position: Vec3::new(0.0, 0.0, 5.0),
             camera_forward: Vec3::NEG_Z,
-            log_callback: default_logger,
-            lightprobes_read_callback: test_probes_callback,
             probe_samples: LIGHT_PROBE_SAMPLES,
             light_falloff: LightFalloffType::InverseSquare,
             light_tree: LIGHT_TREE,
@@ -96,9 +94,80 @@ mod tests {
         let app = app_new_windowed(config, output_dir);
         setup_scene(app);
 
-        app_run(app);
+        let job = app_start(app, false);
+        assert_eq!(bake_poll(job).state, JobState::Done);
+        println!("Baked Probes:\n {:?}", copy_probes(job));
+        bake_free(job);
+    }
 
-        app_destroy(app);
+    fn copy_probes(job: *const BakeJob) -> Vec<SHProbeL2> {
+        let count = bake_copy_probes(job, std::ptr::null_mut(), 0);
+        let mut probes = vec![SHProbeL2::default(); count as usize];
+        assert_eq!(bake_copy_probes(job, probes.as_mut_ptr(), count), count);
+        probes
+    }
+
+    fn wait_finished(job: *const BakeJob) -> JobState {
+        let start = Instant::now();
+        loop {
+            let state = bake_poll(job).state;
+            if state != JobState::Running {
+                return state;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn make_bake_config() -> GlimConfig {
+        let mut config = make_config();
+        config.is_preview = false;
+        config
+    }
+
+    #[test]
+    fn test_job() {
+        // never started
+        app_destroy(app_new(make_bake_config(), FfiString::new("temp")));
+
+        let app = app_new(make_bake_config(), FfiString::new("temp"));
+        setup_scene(app);
+        let job = app_start(app, true);
+        bake_cancel(job);
+        assert_eq!(wait_finished(job), JobState::Cancelled);
+        bake_free(job);
+
+        // freeing a running job cancels and waits
+        let app = app_new(make_bake_config(), FfiString::new("temp"));
+        setup_scene(app);
+        bake_free(app_start(app, true));
+
+        // panics while adding to the scene and while rendering
+        let app = app_new(make_bake_config(), FfiString::new("temp"));
+        app_set_skybox(app, [0.0f32; 4].as_ptr(), 4, 8, 8);
+        let job = app_start(app, true);
+        assert_eq!(wait_finished(job), JobState::Failed);
+        bake_free(job);
+
+        let app = app_new(make_bake_config(), FfiString::new("temp"));
+        setup_scene(app);
+        unsafe { &mut *app }.groups.clear();
+        let job = app_start(app, true);
+        assert_eq!(wait_finished(job), JobState::Failed);
+        bake_free(job);
+
+        // still works after
+        let mut config = make_bake_config();
+        config.direct_light_samples = 1;
+        config.direct_emission_samples = 1;
+        config.indirect_samples = 1;
+        config.probe_samples = 1;
+        let app = app_new(config, FfiString::new("temp"));
+        setup_scene(app);
+        let job = app_start(app, true);
+        assert_eq!(wait_finished(job), JobState::Done);
+        assert_eq!(copy_probes(job).len(), 1);
+        bake_free(job);
     }
 
     /// Runs the preview the way Unity does: render thread + polling frames and sending input
@@ -106,7 +175,6 @@ mod tests {
     fn test_preview_external() {
         use crate::preview::{PreviewCamera, PreviewStats};
         use crate::preview_external::*;
-        use std::time::{Duration, Instant};
 
         let mut config = make_config();
         config.is_preview = true;
@@ -119,8 +187,10 @@ mod tests {
         assert!(!app.is_null());
         setup_scene(app);
 
-        let app_addr = app as usize;
-        let render_thread = std::thread::spawn(move || app_run(app_addr as *mut Glim));
+        let mut lights = unsafe { &*app }.cpu_lights.clone();
+        assert!(!lights.is_empty());
+
+        let job = app_start(app, true);
 
         let wait_frame = |w: u32, h: u32| -> PreviewFrame {
             let start = Instant::now();
@@ -180,9 +250,42 @@ mod tests {
         app_preview_get_stats(&mut stats);
         assert_eq!((stats.width, stats.height), (320, 200));
 
-        app_request_cancel();
-        render_thread.join().unwrap();
-        app_destroy(app);
+        // there are no new frames once all samples are done, changing a light starts over
+        let wait_samples = || {
+            let start = Instant::now();
+            loop {
+                let mut stats = PreviewStats::default();
+                app_preview_get_stats(&mut stats);
+                if stats.sample_index == stats.sample_count {
+                    return;
+                }
+                assert!(start.elapsed() < Duration::from_secs(60));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_samples();
+        std::thread::sleep(Duration::from_millis(100));
+        let mut frame = PreviewFrame {
+            pixels: std::ptr::null(),
+            width: 0,
+            height: 0,
+            id: 0,
+        };
+        if app_preview_acquire_frame(&mut frame) {
+            app_preview_release_frame();
+        }
+
+        bake_set_lights(job, lights.as_ptr(), 0);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!app_preview_acquire_frame(&mut frame));
+
+        lights[0].color *= 2.0;
+        bake_set_lights(job, lights.as_ptr(), lights.len() as u32);
+        wait_frame(320, 200);
+
+        bake_cancel(job);
+        assert_eq!(wait_finished(job), JobState::Cancelled);
+        bake_free(job);
     }
 
     fn setup_scene(app: *mut Glim) {
@@ -567,13 +670,6 @@ mod tests {
             out.push([o[0], o[1], o[2], w]);
         }
         out
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "C" fn test_probes_callback(data: LightprobesReadbackData) {
-        let probes = unsafe { std::slice::from_raw_parts(data.probes, data.pixels_count as usize) };
-
-        println!("Baked Probes:\n {:?}", &probes);
     }
 
     #[test]

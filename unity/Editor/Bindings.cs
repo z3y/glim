@@ -31,9 +31,6 @@ namespace Glim
             public readonly Vector3 camera_position;
             public readonly Vector3 camera_forward;
 
-            public readonly LogCallback log_callback;
-            public readonly ReadbackProbesCallback lightprobes_read_callback;
-
             public readonly uint probe_samples;
             public readonly uint light_falloff;
 
@@ -94,8 +91,6 @@ namespace Glim
                 this.preview_settings = preview_settings;
                 this.camera_position = camera_position;
                 this.camera_forward = camera_forward;
-                this.log_callback = Bake.OnLogCalback;
-                this.lightprobes_read_callback = Bake.OnReadbackLightprobes;
                 this.probe_samples = probe_samples;
                 this.direct_light_samples = direct_light_samples;
                 this.direct_emission_samples = direct_emission_samples;
@@ -177,13 +172,7 @@ namespace Glim
         public static extern IntPtr app_new(GlimConfig config, FfiString output_dir);
 
         [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
-        public static extern void app_run(IntPtr app);
-
-        [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
         public static extern unsafe uint app_list_vulkan_devices(byte* buffer, uint buffer_length);
-
-        [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
-        public static extern void app_request_cancel();
 
         [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
         public static extern void app_destroy(IntPtr app);
@@ -198,13 +187,6 @@ namespace Glim
         public static extern void app_add_light(IntPtr app, Light light);
 
         [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
-        public static extern void app_upload_lights(IntPtr app);
-
-        [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
-        [return: MarshalAs(UnmanagedType.I1)]
-        public static extern bool app_clear_lights(IntPtr app);
-
-        [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
         public static unsafe extern void app_add_light_cookie(IntPtr app, Color32* pixels, uint pixels_length, uint width, uint height);
 
         [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
@@ -216,6 +198,75 @@ namespace Glim
         [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
         public static unsafe extern void app_add_lightmap_group(IntPtr app, LightmapSettings settings, byte* albedoPixels, uint albedoPixelsLength, byte* emissionPixels, uint emissionPixelsLength,
             FfiString diffuse_guid, FfiString directional_guid, FfiString shadowmask_guid);
+
+        // running bake or preview, matches src/job.rs
+
+        public enum JobState : uint
+        {
+            Running = 0,
+            Done = 1,
+            Cancelled = 2,
+            Failed = 3,
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct JobStatus
+        {
+            public JobState state;
+            public float progress;
+        }
+
+        // takes ownership of the app, it can't be used or destroyed after this
+        [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
+        public static extern IntPtr app_start(IntPtr app, [MarshalAs(UnmanagedType.I1)] bool new_thread);
+
+        [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
+        public static extern JobStatus bake_poll(IntPtr job);
+
+        [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
+        public static extern void bake_cancel(IntPtr job);
+
+        [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
+        public static extern void bake_set_lights(IntPtr job, Light[] lights, uint count);
+
+        [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
+        static extern unsafe uint bake_copy_probes(IntPtr job, SHProbe* probes, uint capacity);
+
+        // cancels the job if it's still running and waits for it
+        [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
+        public static extern void bake_free(IntPtr job);
+
+        public static unsafe SHProbe[] CopyProbes(IntPtr job)
+        {
+            var probes = new SHProbe[bake_copy_probes(job, null, 0)];
+            fixed (SHProbe* ptr = probes)
+            {
+                bake_copy_probes(job, ptr, (uint)probes.Length);
+            }
+            return probes;
+        }
+
+        public enum LogType : uint
+        {
+            Info = 0,
+            Error = 1,
+        }
+
+        [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
+        static extern unsafe int app_next_log(out LogType type, byte* buffer, uint capacity);
+
+        static readonly byte[] LogBuffer = new byte[16 * 1024];
+
+        // removes the oldest message, false if there are none
+        public static unsafe bool NextLog(out LogType type, out string message)
+        {
+            fixed (byte* buffer = LogBuffer)
+            {
+                int length = app_next_log(out type, buffer, (uint)LogBuffer.Length);
+                message = length < 0 ? null : Encoding.UTF8.GetString(buffer, length);
+                return length >= 0;
+            }
+        }
 
         // preview, matches src/preview.rs and src/preview_external.rs
 
@@ -420,62 +471,10 @@ namespace Glim
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        public struct LightprobesReadbackData
-        {
-            public IntPtr probes;
-            public uint probes_count;
-
-            public unsafe SHProbe[] GetProbes()
-            {
-                int count = (int)probes_count;
-                if (count == 0 || probes == IntPtr.Zero)
-                {
-                    return Array.Empty<SHProbe>();
-                }
-
-                SHProbe[] managedArray = new SHProbe[count];
-
-                int structSize = UnsafeUtility.SizeOf<SHProbe>();
-                long byteCount = count * structSize;
-
-                fixed (SHProbe* destPtr = managedArray)
-                {
-                    Buffer.MemoryCopy((void*)probes, destPtr, byteCount, byteCount);
-                }
-
-                return managedArray;
-            }
-        }
-
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        public delegate void ReadbackProbesCallback(LightprobesReadbackData data);
-
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        public delegate void LogCallback(LogData data);
-
-        [StructLayout(LayoutKind.Sequential)]
-        public struct LogData
-        {
-            public uint ty;
-            public float progress;
-            public FfiString message;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
         public struct FfiString
         {
             public IntPtr raw;
             public uint length;
-
-            public override string ToString()
-            {
-                if (raw == IntPtr.Zero || length == 0)
-                {
-                    return string.Empty;
-                }
-
-                return Marshal.PtrToStringAnsi(raw, (int)length);
-            }
 
             public static FfiString FromString(string value)
             {

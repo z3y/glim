@@ -1,5 +1,14 @@
 # [Glim](https://github.com/z3y/glim)
 
+# Unreleased
+
+- The bake now runs on a thread created by the native library instead of C#
+  - Script changes during a bake are reloaded after it finishes
+  - The preview is stopped before scripts reload
+- Fixed failed bakes continuing as if they were successful
+- Fixed a possible crash when closing the preview
+- Fixed bakes not cancelling while baking shadowmasks
+
 # v0.16.0
 
 - Mono SH lightmaps now have the same brightness as Non-Directional ones on surfaces without a normal map

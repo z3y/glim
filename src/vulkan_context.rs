@@ -736,9 +736,8 @@ fn find_queue_families(
 impl Drop for VulkanContext {
     fn drop(&mut self) {
         unsafe {
-            self.device
-                .device_wait_idle()
-                .expect("Failed to wait for device idle");
+            // fails if the device was lost, everything still has to be destroyed
+            let _ = self.device.device_wait_idle();
 
             self.destroy_swapchain();
 

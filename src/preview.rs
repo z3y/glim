@@ -73,6 +73,11 @@ pub struct HostFrame {
 
 /// Where the preview gets its input from and where the rendered image goes.
 pub trait PreviewHost {
+    /// It can only be used on the thread that created it
+    fn bound_to_thread(&self) -> bool {
+        false
+    }
+
     /// Polls events and input, called once per preview loop iteration
     fn begin_frame(&mut self) -> HostFrame;
 

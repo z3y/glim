@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use ash::vk::{self, Handle};
 
-use crate::bindings::is_cancelled;
 use crate::buffer::Buffer;
 use crate::preview::{
     HostFrame, PreviewCamera, PreviewHost, PreviewInput, PreviewSettings, PreviewStats,
@@ -325,6 +324,27 @@ impl ExternalHost {
     }
 }
 
+/// The memory of the published frames can be freed after this
+fn stop_publishing() {
+    {
+        let mut s = shared();
+        s.accepting = false;
+        s.latest = None;
+    }
+
+    // the consumer copies and releases within one call, never waits on this thread
+    while shared().locked.is_some() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+impl Drop for ExternalHost {
+    fn drop(&mut self) {
+        // `destroy` isn't called if the preview panics
+        stop_publishing();
+    }
+}
+
 impl PreviewHost for ExternalHost {
     fn begin_frame(&mut self) -> HostFrame {
         let mut s = shared();
@@ -338,7 +358,7 @@ impl PreviewHost for ExternalHost {
 
         HostFrame {
             input,
-            close: is_cancelled(),
+            close: false,
             settings: s.settings.take(),
             camera: s.camera,
         }
@@ -561,18 +581,9 @@ impl PreviewHost for ExternalHost {
     }
 
     fn destroy(&mut self, vk: &mut VulkanContext) {
-        unsafe { vk.device.device_wait_idle().unwrap() };
+        let _ = unsafe { vk.device.device_wait_idle() };
 
-        {
-            let mut s = shared();
-            s.accepting = false;
-            s.latest = None;
-        }
-
-        // the consumer copies and releases within one call, never waits on this thread
-        while shared().locked.is_some() {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        stop_publishing();
 
         for frame in self.frames.drain(..) {
             unsafe {

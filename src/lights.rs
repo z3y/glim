@@ -1,6 +1,8 @@
 use glam::{Vec2, Vec3};
 use std::hash::{Hash, Hasher};
 
+use crate::bindings::CoordinateSystem;
+
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub enum LightType {
@@ -32,6 +34,18 @@ pub struct Light {
 
     pub up: Vec3,
     pub cookie: u32,
+}
+
+impl Light {
+    /// Converts a light from the host to the coordinate system used for rendering
+    pub fn transform(&mut self, system: CoordinateSystem) {
+        system.transform(&mut self.position);
+        system.transform(&mut self.direction);
+        system.transform(&mut self.up);
+
+        self.direction = Vec3::ZERO - self.direction; // ??
+        self.shadow_radius_or_angle = self.shadow_radius_or_angle.max(0.0);
+    }
 }
 
 impl Hash for Light {

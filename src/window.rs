@@ -85,6 +85,10 @@ impl GlfwHost {
 }
 
 impl PreviewHost for GlfwHost {
+    fn bound_to_thread(&self) -> bool {
+        true
+    }
+
     fn begin_frame(&mut self) -> HostFrame {
         let window = self.window;
         let mut input = PreviewInput::default();

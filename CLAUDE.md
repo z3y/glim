@@ -11,6 +11,7 @@ Glim is a GPU lightmapper for Unity: a Rust/Vulkan native library (`src/`, `shad
 ```
 build.bat                               # cargo build --release, then copies glim.dll to unity/Editor (build.sh on Linux)
 cargo test --release test_bake          # run a single test
+cargo test --release test_job           # starting, cancelling and failing bakes on the render thread
 cargo test --release cwbvh              # BVH unit tests, no GPU needed
 cargo test --release light_probes       # light probe data unit tests, no GPU needed
 ```
@@ -24,15 +25,19 @@ cargo test --release light_probes       # light probe data unit tests, no GPU ne
 ### Bake flow
 
 1. `BakeContext` (`Glim.cs`) runs on the main thread. It creates the `LightingDataAsset`, collects lights, renderers, terrains, probes and skybox, packs the lightmap UVs and writes the renderer and light entries into the asset.
-2. `Bake.Start` (`Bake.cs`) hands everything to the library through `app_*` calls on a background thread, which stays blocked in `app_run` for the whole bake.
-3. `render_lightmaps` (`src/lib.rs`) rasterizes the texels on the CPU, runs the compute passes, denoises, fixes seams and writes the lightmap files, including their `.meta` files with GUIDs supplied by C#, directly to the output folder. Probe results return through a callback.
-4. `PollBakeComplete` (`Bake.cs`) picks up the finished bake on the main thread, imports the textures, fills in the rest of the `LightingDataAsset`, moves it next to the scene and assigns it.
+2. `Bake.Start` (`Bake.cs`) creates the Vulkan device with `app_new`, creates the `BakeContext` and copies everything to the library with `app_add_*`, all on the main thread. `app_start` takes ownership of the app and returns a `BakeJob` (`src/job.rs`). Unity bakes on a new thread, tests and the GLFW window on the calling one.
+3. `render_lightmaps` (`src/lib.rs`) rasterizes the texels on the CPU, runs the compute passes, denoises, fixes seams and writes the lightmap files, including their `.meta` files with GUIDs supplied by C#, directly to the output folder. Probe results are kept in the job.
+4. `PollBakeComplete` (`Bake.cs`) polls the job and the log messages. Once it's done it copies the probe results, imports the textures, fills in the rest of the `LightingDataAsset`, moves it next to the scene and assigns it.
 
 The realtime preview uses the same path with `is_preview` set, but creates no lighting data. `PreviewHost` has two implementations: `preview_external.rs`, where Unity polls for frames and `ScenePreview.cs` draws them in the Scene view, and a standalone window behind the `glfw` feature.
 
+### Threading
+
+The render thread is the only owner of `Glim`, other threads can only access `JobShared`. It never calls into C#, a native thread outlives a domain reload and the delegates don't. Logs, progress, results and errors are polled instead. `bake_free` cancels and joins the thread, `Bake.cs` does that before every assembly reload, so long loops have to check `app.job.is_cancelled()`.
+
 ### FFI
 
-`src/bindings.rs` and `unity/Editor/Bindings.cs` are mirrored by hand. Structs, enums and signatures have to be changed on both sides together, a mismatch fails silently. Some of the FFI is outside `bindings.rs`, in `pack.rs` (UV packer), `preview_external.rs`, `light_probes.rs`, `conservative_mesh.rs`, `mesh.rs`, `lights.rs` and `sh.rs`.
+`src/bindings.rs` and `unity/Editor/Bindings.cs` are mirrored by hand. Structs, enums and signatures have to be changed on both sides together, a mismatch fails silently. Some of the FFI is outside `bindings.rs`, in `job.rs`, `pack.rs` (UV packer), `preview_external.rs`, `light_probes.rs`, `conservative_mesh.rs`, `mesh.rs`, `lights.rs` and `sh.rs`.
 
 The library works in a right-handed space. With `CoordinateSystem::Unity`, Z is negated when data is added.
 

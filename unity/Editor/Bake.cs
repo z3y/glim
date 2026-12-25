@@ -4,11 +4,11 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
-using System.Threading;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
 
 #if LIGHT_VOLUMES_3
 using VRCLightVolumes;
@@ -31,19 +31,22 @@ namespace Glim
     public class Bake
     {
         static List<Bindings.SHProbe> _bakeProbesResults = new();
-        static volatile bool _isComplete = false;
-        static volatile bool _running = false;
         static int _progressID = -1;
 
-        static volatile IntPtr _app = IntPtr.Zero;
+        // owned by the native library, runs on its own thread
+        static IntPtr _job = IntPtr.Zero;
 
         static BakeContext _context = null;
 
-        static volatile float _progress = 0f;
-        static volatile string _bakeMessage = "";
+        static float _progress = 0f;
+        static string _bakeMessage = "";
         public static StringBuilder bakeMessages = new();
-        static volatile bool _isPreview = false;
-        static volatile bool _cancelRequested = false;
+        static bool _isPreview = false;
+        static bool _cancelRequested = false;
+        static bool _reloadLocked = false;
+        static Bindings.Light[] _previewLights = Array.Empty<Bindings.Light>();
+
+        static bool _running => _job != IntPtr.Zero;
 
         public static bool IsBaking => _running && !_isPreview;
         public static bool IsPreviewing => _running && _isPreview;
@@ -58,43 +61,59 @@ namespace Glim
                 return;
             }
             _cancelRequested = true;
-            Bindings.app_request_cancel();
+            Bindings.bake_cancel(_job);
         }
 
         public static void StopPreview()
         {
             if (_running && _isPreview)
             {
-                Bindings.app_request_cancel();
+                Bindings.bake_cancel(_job);
             }
         }
 
-        [AOT.MonoPInvokeCallback(typeof(Bindings.ReadbackProbesCallback))]
-        public static void OnReadbackLightprobes(Bindings.LightprobesReadbackData data)
+        // The job has to finish before the static fields are gone, nothing else could stop or free it
+        [InitializeOnLoadMethod]
+        static void RegisterShutdown()
         {
-            bakeMessages.AppendLine($"Received Probes {data.probes_count}");
-            var probes = data.GetProbes();
-
-            _bakeProbesResults.AddRange(probes);
+            AssemblyReloadEvents.beforeAssemblyReload += StopAndReset;
+            EditorApplication.quitting += StopAndReset;
         }
 
-        [AOT.MonoPInvokeCallback(typeof(Bindings.LogCallback))]
-        public static void OnLogCalback(Bindings.LogData data)
+        static void StopAndReset()
         {
-            if (data.ty == 2) // progress
+            if (!_running)
             {
-                _progress = data.progress;
+                return;
             }
 
-            if (data.ty == 0) // info
+            if (!_isPreview)
             {
-                _bakeMessage = data.message.ToString();
-                bakeMessages.AppendLine(_bakeMessage);
+                Debug.LogWarning("Glim: bake cancelled, scripts are reloading or the editor is closing");
+            }
+            ResetBake();
+        }
+
+        static void ReadLogs()
+        {
+            bool newMessage = false;
+            while (Bindings.NextLog(out var type, out string message))
+            {
+                bakeMessages.AppendLine(message);
+
+                if (type == Bindings.LogType.Error)
+                {
+                    Debug.LogError($"Glim: {message}");
+                    continue;
+                }
+
+                _bakeMessage = message;
+                newMessage = true;
+            }
+
+            if (newMessage)
+            {
                 ChangeProgressMessage(_bakeMessage);
-            }
-            if (data.ty == 1) // error
-            {
-                throw new Exception(data.message.ToString());
             }
         }
 
@@ -162,18 +181,12 @@ namespace Glim
                 Progress.Finish(_progressID, Progress.Status.Succeeded);
                 _progressID = Progress.Start(title, null, Progress.Options.None);
                 Progress.RegisterCancelCallback(_progressID, () => { Cancel(); return true; });
+                Progress.Report(_progressID, _progress, _bakeMessage);
             }
-
-            Progress.Report(_progressID, _progress, _bakeMessage);
         }
 
         static void UpdatePreviewLights()
         {
-            if (_app == IntPtr.Zero)
-            {
-                return;
-            }
-
             if (_context.unityLights.Count != _context.bakeLights.Count)
             {
                 return;
@@ -266,19 +279,22 @@ namespace Glim
                 _context.bakeLights[i] = l;
             }
 
-            if (Bindings.app_clear_lights(_app))
+            if (_previewLights.Length != _context.bakeLights.Count)
             {
-                foreach (var light in _context.bakeLights)
-                {
-                    Bindings.app_add_light(_app, light);
-                }
-                Bindings.app_upload_lights(_app);
+                _previewLights = new Bindings.Light[_context.bakeLights.Count];
             }
+            _context.bakeLights.CopyTo(_previewLights);
+            Bindings.bake_set_lights(_job, _previewLights, (uint)_previewLights.Length);
         }
 
         static void PollBakeComplete()
         {
-            if (!_isComplete)
+            // read before the logs, so that no messages are missed once it finishes
+            var status = Bindings.bake_poll(_job);
+            _progress = status.progress;
+            ReadLogs();
+
+            if (status.state == Bindings.JobState.Running)
             {
                 if (_progressID != -1)
                 {
@@ -291,6 +307,9 @@ namespace Glim
                 return;
             }
 
+            // only poll once after it finished, even if something below throws
+            EditorApplication.update -= PollBakeComplete;
+
             if (_context.isPreview)
             {
                 PrintBakeLogs();
@@ -299,27 +318,32 @@ namespace Glim
                 return;
             }
 
-#if GLIM_APV
-            // before ResetBake clears the results, cancels the APV bake if glim was canceled
-            if (!_cancelRequested)
-            {
-                AdaptiveProbeVolumeBake.Complete(_bakeProbesResults);
-            }
-#endif
-
-            if (_cancelRequested)
+            bool cancelled = _cancelRequested || status.state == Bindings.JobState.Cancelled;
+            if (cancelled || status.state == Bindings.JobState.Failed)
             {
                 if (_progressID != -1)
                 {
-                    Progress.Finish(_progressID, Progress.Status.Canceled);
+                    Progress.Finish(_progressID, cancelled ? Progress.Status.Canceled : Progress.Status.Failed);
                     _progressID = -1;
+                }
+                if (!cancelled)
+                {
+                    PrintBakeLogs();
+                    Debug.LogError("Glim: bake failed");
                 }
                 ResetBake();
                 return;
             }
+
             try
             {
                 var now = Time.realtimeSinceStartupAsDouble;
+
+                _bakeProbesResults = new List<Bindings.SHProbe>(Bindings.CopyProbes(_job));
+
+#if GLIM_APV
+                AdaptiveProbeVolumeBake.Complete(_bakeProbesResults);
+#endif
 
                 List<LightmapData> lightmapDatas = new();
                 for (int groupIndex = 0; groupIndex < _context.groups.Count; groupIndex++)
@@ -676,10 +700,18 @@ namespace Glim
             // no-op if the results were already handed to unity
             AdaptiveProbeVolumeBake.Cancel();
 #endif
-            _app = IntPtr.Zero;
+            if (_job != IntPtr.Zero)
+            {
+                // stops it if it's still running
+                Bindings.bake_free(_job);
+                _job = IntPtr.Zero;
+            }
+            if (_reloadLocked)
+            {
+                _reloadLocked = false;
+                EditorApplication.UnlockReloadAssemblies();
+            }
             _bakeProbesResults = new();
-            _isComplete = false;
-            _running = false;
             _context = null;
             _progress = 0f;
             _bakeMessage = "";
@@ -860,10 +892,41 @@ namespace Glim
 
             ResetBake();
 
-            BakeContext ctx;
+            var app = IntPtr.Zero;
             try
             {
-                ctx = new BakeContext(baker, config);
+                // first, if there's no usable device it fails before doing any work
+                string outputDir = BakeContext.GetOutputDir(SceneManager.GetActiveScene());
+                app = Bindings.app_new(config, Bindings.FfiString.FromString(outputDir));
+                ReadLogs();
+                if (app == IntPtr.Zero)
+                {
+                    throw new Exception("Glim: could not start the bake, failed to create the Vulkan device");
+                }
+
+                var ctx = new BakeContext(baker, config);
+
+#if VRC_LIGHT_VOLUMES
+                AddLightProbeVolumes(baker, ctx);
+#endif
+
+#if GLIM_APV
+                if (!config.is_preview)
+                {
+                    // after the BakeContext, the baked light probes have to be first in the list
+                    AdaptiveProbeVolumeBake.AddProbes(ctx, ctx.lightProbeRadius);
+                }
+#endif
+
+                AddScene(app, ctx);
+
+                _context = ctx;
+                _isPreview = config.is_preview;
+                _bakeStartTime = Time.realtimeSinceStartupAsDouble;
+
+                var startedApp = app;
+                app = IntPtr.Zero;
+                _job = Bindings.app_start(startedApp, true);
             }
             catch (OperationCanceledException)
             {
@@ -876,28 +939,23 @@ namespace Glim
                 ResetBake();
                 throw;
             }
+            finally
+            {
+                // not started
+                if (app != IntPtr.Zero)
+                {
+                    Bindings.app_destroy(app);
+                }
+            }
 
             EditorApplication.update += PollBakeComplete;
 
-#if VRC_LIGHT_VOLUMES
-            AddLightProbeVolumes(baker, ctx);
-#endif
-
-#if GLIM_APV
             if (!config.is_preview)
             {
-                // after the BakeContext, the baked light probes have to be first in the list
-                AdaptiveProbeVolumeBake.AddProbes(ctx, ctx.lightProbeRadius);
-            }
-#endif
+                // scripts changed during the bake are reloaded after it
+                EditorApplication.LockReloadAssemblies();
+                _reloadLocked = true;
 
-            _context = ctx;
-
-            _running = true;
-            _isPreview = config.is_preview;
-
-            if (!config.is_preview)
-            {
                 _progressID = Progress.Start("", null, Progress.Options.None);
                 Progress.RegisterCancelCallback(_progressID, () => { Cancel(); return true; });
             }
@@ -905,162 +963,131 @@ namespace Glim
             {
                 ScenePreview.Begin();
             }
+        }
 
-            _bakeStartTime = Time.realtimeSinceStartupAsDouble;
-            var thread = new Thread(() =>
+        // The library copies everything, managed copies are released as soon as they are added
+        static void AddScene(IntPtr app, BakeContext ctx)
+        {
+            foreach (var group in ctx.groups)
             {
-                try
+                var diffuseGuid = Bindings.FfiString.FromString(group.diffuseGuid);
+                var directionalGuid = Bindings.FfiString.FromString(group.directionalGuid);
+                var shadowmaskGuid = Bindings.FfiString.FromString(group.shadowmaskGuid);
+                unsafe
                 {
-                    var output_dir = Bindings.FfiString.FromString(ctx.outputDir);
-                    var app = Bindings.app_new(config, output_dir);
-
-                    if (app == null)
+                    fixed (Color32* albedoPtr = group.albedo)
+                    fixed (byte* emissionsPtr = group.emission)
                     {
-                        throw new Exception("failed to launch");
+                        Bindings.app_add_lightmap_group(
+                            app,
+                            group.settings,
+                            (byte*)albedoPtr,
+                            (uint)(group.albedo.Length * 4),
+                            emissionsPtr,
+                            (uint)group.emission.Length,
+                            diffuseGuid,
+                            directionalGuid,
+                            shadowmaskGuid
+                        );
                     }
-
-                    foreach (var group in ctx.groups)
-                    {
-                        var diffuseGuid = Bindings.FfiString.FromString(group.diffuseGuid);
-                        var directionalGuid = Bindings.FfiString.FromString(group.directionalGuid);
-                        var shadowmaskGuid = Bindings.FfiString.FromString(group.shadowmaskGuid);
-                        unsafe
-                        {
-                            fixed (Color32* albedoPtr = group.albedo)
-                            fixed (byte* emissionsPtr = group.emission)
-                            {
-                                Bindings.app_add_lightmap_group(
-                                    app,
-                                    group.settings,
-                                    (byte*)albedoPtr,
-                                    (uint)(group.albedo.Length * 4),
-                                    emissionsPtr,
-                                    (uint)group.emission.Length,
-                                    diffuseGuid,
-                                    directionalGuid,
-                                    shadowmaskGuid
-                                );
-                            }
-                        }
-                        group.ClearPixels();
-                    }
-
-                    for (int i = 0; i < ctx.sceneMesh.Count; i++)
-                    {
-                        var data = ctx.sceneMesh[i];
-
-                        Debug.Assert(data.lightmapUVs.Length == data.mainUVs.Length);
-
-                        unsafe
-                        {
-                            fixed (Vector3* vPtr = data.vertices)
-                            fixed (Vector3* nPtr = data.normals)
-                            fixed (Vector2* lmuvPtr = data.lightmapUVs)
-                            fixed (Vector2* mainuvPtr = data.mainUVs)
-                            fixed (Vector4* tangentsPtr = data.tangents)
-                            fixed (int* iPtr = data.indices)
-                            {
-                                var exportedMesh = new Bindings.Mesh
-                                {
-                                    vertices = vPtr,
-                                    normals = nPtr,
-                                    lightmapUVs = lmuvPtr,
-                                    mainUVs = mainuvPtr,
-                                    tangents = tangentsPtr,
-                                    indices = (uint*)iPtr,
-                                    vertices_length = (uint)data.vertices.Length,
-                                    indices_length = (uint)data.indices.Length,
-                                    lightmap_group = data.groupIndex,
-                                    backface_gi = data.backfaceGI,
-                                    emissive = data.emissive,
-                                    fix_seams = data.fixSeams,
-                                    transparent = data.transparent,
-                                    no_shadows = data.noShadows,
-                                    alpha_index = data.alphaTextureIndex,
-                                    cutoff = data.cutoff,
-                                    alpha_wrap = data.alphaWrap,
-                                    alpha_blend = data.alphaBlend,
-                                    alpha_intensity = data.alphaIntensity,
-                                    transmission = data.alphaBlend ? data.transmission : 0.0f,
-                                    emission_multiplier = data.emissionMultiplier,
-                                    shadow_terminator = data.shadowTerminator,
-                                };
-
-                                Bindings.app_add_mesh(app, exportedMesh);
-                            }
-                        }
-                    }
-                    // free
-                    ctx.sceneMesh = new();
-
-                    foreach (var light in ctx.bakeLights)
-                    {
-                        Bindings.app_add_light(app, light);
-                    }
-
-                    for (int i = 0; i < ctx.cookies.Count; i++)
-                    {
-                        CookiePixelsData cookie = ctx.cookies[i];
-
-                        unsafe
-                        {
-                            fixed (Color32* pixels = cookie.pixels)
-                            {
-                                Bindings.app_add_light_cookie(app, pixels, (uint)cookie.pixels.Length * 4, cookie.width, cookie.height);
-                            }
-                        }
-
-                        cookie.pixels = new Color32[0];
-                        ctx.cookies[i] = cookie;
-                    }
-
-                    for (int i = 0; i < ctx.alphas.Count; i++)
-                    {
-                        var a = ctx.alphas[i];
-
-                        unsafe
-                        {
-                            fixed (byte* pixels = a.pixels)
-                            {
-                                Bindings.app_add_alpha_texture(app, pixels, (uint)a.pixels.Length, a.width, a.height);
-                            }
-                        }
-                        a.pixels = new byte[0];
-                        ctx.alphas[i] = a;
-                    }
-
-                    foreach (var position in ctx.probePositions)
-                    {
-                        Vector3 p = (Vector3)position;
-                        float r = position.w;
-                        Bindings.app_add_probe(app, p, r);
-                    }
-
-                    uint size = (uint)Mathf.Sqrt(_context.ambientPixels.Length / 6);
-
-                    Bindings.app_set_skybox(app, _context.ambientPixels, (uint)_context.ambientPixels.Length * 4, size, size);
-
-                    _app = app;
-
-                    Bindings.app_run(app);
-
-                    Bindings.app_destroy(app);
-                    _running = false;
-                    _isComplete = true;
                 }
-                catch (Exception e)
+                group.ClearPixels();
+            }
+
+            for (int i = 0; i < ctx.sceneMesh.Count; i++)
+            {
+                var data = ctx.sceneMesh[i];
+
+                Debug.Assert(data.lightmapUVs.Length == data.mainUVs.Length);
+
+                unsafe
                 {
-                    _running = false;
-                    _isComplete = true;
-                    _app = IntPtr.Zero;
-                    PrintBakeLogs();
-                    Debug.LogException(e);
-                }
-            });
+                    fixed (Vector3* vPtr = data.vertices)
+                    fixed (Vector3* nPtr = data.normals)
+                    fixed (Vector2* lmuvPtr = data.lightmapUVs)
+                    fixed (Vector2* mainuvPtr = data.mainUVs)
+                    fixed (Vector4* tangentsPtr = data.tangents)
+                    fixed (int* iPtr = data.indices)
+                    {
+                        var exportedMesh = new Bindings.Mesh
+                        {
+                            vertices = vPtr,
+                            normals = nPtr,
+                            lightmapUVs = lmuvPtr,
+                            mainUVs = mainuvPtr,
+                            tangents = tangentsPtr,
+                            indices = (uint*)iPtr,
+                            vertices_length = (uint)data.vertices.Length,
+                            indices_length = (uint)data.indices.Length,
+                            lightmap_group = data.groupIndex,
+                            backface_gi = data.backfaceGI,
+                            emissive = data.emissive,
+                            fix_seams = data.fixSeams,
+                            transparent = data.transparent,
+                            no_shadows = data.noShadows,
+                            alpha_index = data.alphaTextureIndex,
+                            cutoff = data.cutoff,
+                            alpha_wrap = data.alphaWrap,
+                            alpha_blend = data.alphaBlend,
+                            alpha_intensity = data.alphaIntensity,
+                            transmission = data.alphaBlend ? data.transmission : 0.0f,
+                            emission_multiplier = data.emissionMultiplier,
+                            shadow_terminator = data.shadowTerminator,
+                        };
 
-            thread.SetApartmentState(ApartmentState.STA);
-            thread.IsBackground = true;
-            thread.Start();
+                        Bindings.app_add_mesh(app, exportedMesh);
+                    }
+                }
+            }
+            // free
+            ctx.sceneMesh = new();
+
+            foreach (var light in ctx.bakeLights)
+            {
+                Bindings.app_add_light(app, light);
+            }
+
+            for (int i = 0; i < ctx.cookies.Count; i++)
+            {
+                CookiePixelsData cookie = ctx.cookies[i];
+
+                unsafe
+                {
+                    fixed (Color32* pixels = cookie.pixels)
+                    {
+                        Bindings.app_add_light_cookie(app, pixels, (uint)cookie.pixels.Length * 4, cookie.width, cookie.height);
+                    }
+                }
+
+                cookie.pixels = new Color32[0];
+                ctx.cookies[i] = cookie;
+            }
+
+            for (int i = 0; i < ctx.alphas.Count; i++)
+            {
+                var a = ctx.alphas[i];
+
+                unsafe
+                {
+                    fixed (byte* pixels = a.pixels)
+                    {
+                        Bindings.app_add_alpha_texture(app, pixels, (uint)a.pixels.Length, a.width, a.height);
+                    }
+                }
+                a.pixels = new byte[0];
+                ctx.alphas[i] = a;
+            }
+
+            foreach (var position in ctx.probePositions)
+            {
+                Vector3 p = (Vector3)position;
+                float r = position.w;
+                Bindings.app_add_probe(app, p, r);
+            }
+
+            uint size = (uint)Mathf.Sqrt(ctx.ambientPixels.Length / 6);
+
+            Bindings.app_set_skybox(app, ctx.ambientPixels, (uint)ctx.ambientPixels.Length * 4, size, size);
         }
     }
 }
