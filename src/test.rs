@@ -799,7 +799,7 @@ mod tests {
     fn test_uv_packer() -> std::io::Result<()> {
         let path = "tests/packuv_split.glb";
 
-        let mut packer = UVPacker::new(1024, 1024, 25, true, true, false, 1.0);
+        let mut packer = UVPacker::new(1024, 1024, 25, false, 1.0);
 
         let (document, buffers, _) =
             gltf::import(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
@@ -853,7 +853,7 @@ mod tests {
             }
         }
 
-        packer.pack();
+        assert!(packer.pack());
 
         for (i, chart) in packer.charts().iter().enumerate() {
             let file_name = format!("temp/char{}.bmp", i);
@@ -861,15 +861,7 @@ mod tests {
             chart.bitmap().save_bmp(&file_name);
         }
 
-        match packer.target {
-            Some(bm) => {
-                let file_name = "temp/atlas.bmp";
-                bm.save_bmp(&file_name);
-            }
-            None => {
-                panic!("Packing Failed");
-            }
-        }
+        packer.atlas_bitmap().save_bmp("temp/atlas.bmp");
 
         Ok(())
     }

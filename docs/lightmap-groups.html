@@ -40,9 +40,8 @@ Individual renderers can override Scale Offset or Split Charts with the `Glim Re
 | Setting | Default | Description |
 |:--|:--|:--|
 | Resolution | `2048` | Width and height of the lightmap texture, from `64` to `8192`. |
-| Hole Filling | Off | When a chart doesn't fit after the last placed one, search again from the start of the lightmap to fill earlier gaps. This is slightly slower but higher density. |
 | Scale Exponent | `0.8` | How much the world space size of a mesh affects the scale of its UVs in the lightmap. At maximum it means uniform world space texel density. At minimum the scale of a mesh in the lightmap texture is the same no matter how large the object in the scene is, both a small and large one get the same density.  |
-| Packing Iterations | `5` | Number of attempts to find the largest UV scale that still fits in the lightmap. More iterations use the space better, but pack slower. |
+| Packing Iterations | `10` | Number of attempts to find the largest UV scale that still fits in the lightmap. Stops early once it is found. |
 
 ## Post Processing
 

@@ -6,8 +6,12 @@
   - Script changes during a bake are reloaded after it finishes
   - The preview is stopped before scripts reload
 - Meshes are copied to the native library once and shared by all renderers using them, bakes start faster and use less memory while starting
+- UV packing uses the lightmap a lot better, objects get more texels at the same resolution
+  - Around 20% more with Split Charts and 13% more with Scale Offset in larger scenes, the margin between charts didn't change
+  - Lightmap UVs will be different after baking again
+  - Gaps are always filled, removed the Hole Filling setting
+  - Packing Iterations is now at least 10
 - Large bakes are a lot faster before and after the GPU part
-  - UV packing is about 5x faster with the same result
   - Reading back the lightmaps, fixing seams and preparing the texels are faster
 - Fixed failed bakes continuing as if they were successful
 - Fixed a possible crash when closing the preview

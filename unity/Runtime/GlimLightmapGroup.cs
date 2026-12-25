@@ -51,17 +51,11 @@ Renderers that aren't Batching Static or use a shader with DisableBatching fall 
 Individual renderers can override ScaleOffset/SplitCharts with Glim Renderer Settings, both modes can be mixed in one group.
 ")]
         public UVPackingType packingType = UVPackingType.ScaleOffset;
-        // [Tooltip("Very slow")] public bool bruteForce = false;
-        [NonSerialized] public bool bruteForce = false;
-
-        // [Tooltip("Scales up smaller charts to ensure there is enough padding, however the lightmap packing will fail if there is not enough resolution to satify all constraints, and resolution of other objects will decrease")]
-        // public bool ensurePadding = false;
-        [NonSerialized] public bool ensurePadding = false;
-        public bool holeFilling = false;
 
         [Tooltip("How much the world space size of a mesh affects the scale of the UVs in the lightmap")]
         [Range(0.0f, 1.0f)] public float scaleExponent = 0.8f;
-        [Range(5, 30)] public uint packingIterations = 5;
+        [Tooltip("Number of attempts to find the largest UV scale that still fits, stops early once it is found")]
+        [Range(10, 30)] public uint packingIterations = 10;
         [HideInInspector] public uint lightmapUVHash = 0;
 
 

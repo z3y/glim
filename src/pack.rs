@@ -5,6 +5,9 @@ use glam::{DVec2, Vec2, Vec3};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
+/// With fewer the scale is noticeably smaller than what would fit
+const MIN_ITERATIONS: u32 = 10;
+
 pub struct Chart {
     pub uvs: Vec<Vec2>,
     base_uvs: Vec<Vec2>,
@@ -17,6 +20,8 @@ pub struct Chart {
     pub uv_area: f64,
     pub uv_bounds_area: f64,
     pub bitmap: Bitmap,
+    /// Start and length of the longest run of covered pixels in each row of the bitmap
+    row_runs: Vec<(u32, u32)>,
 
     pub chart_uv_min: Vec2,
 
@@ -97,6 +102,26 @@ impl Chart {
         let height = (max_y - min_y) as f64;
 
         (width * height).abs()
+    }
+
+    /// Size at a packing scale of 1
+    fn unscaled_size(&self) -> Vec2 {
+        let mut size = Vec2::ZERO;
+        for uv in &self.base_uvs {
+            size = size.max(*uv);
+        }
+        size * self.user_scale_multiplier * self.world_scale_multiplier
+    }
+
+    /// Scales the chart and draws its bitmap, the memory is reused between iterations
+    fn rasterize(&mut self, scale: f32) {
+        self.scale_uvs_from_base(scale);
+        self.bitmap.rasterize(&self.uvs, &self.indices);
+
+        self.row_runs.clear();
+        for y in 0..self.bitmap.height {
+            self.row_runs.push(longest_run(self.bitmap.row(y), false));
+        }
     }
 
     #[cfg(test)]
@@ -243,11 +268,9 @@ pub struct UVPacker {
     width: u32,
     height: u32,
     area: f64,
-    brute_force: bool,
-    hole_filling: bool,
     split_charts: bool,
     world_scale_exponent: f32,
-    pub target: Option<Bitmap>,
+    coverage: f32,
     iterations: u32,
 }
 
@@ -256,8 +279,6 @@ impl UVPacker {
         width: u32,
         height: u32,
         iterations: u32,
-        brute_force: bool,
-        hole_filling: bool,
         split_charts: bool,
         world_scale_exponent: f32,
     ) -> Self {
@@ -268,10 +289,8 @@ impl UVPacker {
             width,
             height,
             area: width as f64 * height as f64,
-            brute_force,
-            target: None,
-            iterations,
-            hole_filling,
+            coverage: 0.0,
+            iterations: iterations.max(MIN_ITERATIONS),
             split_charts,
             world_scale_exponent,
         }
@@ -295,6 +314,7 @@ impl UVPacker {
             uv_area: 0.0,
             uv_bounds_area: 0.0,
             bitmap: Bitmap::empty(),
+            row_runs: Vec::new(),
             placed_offset: (0, 0),
             final_scale: 1.0,
             world_scale_multiplier: 1.0,
@@ -412,37 +432,32 @@ impl UVPacker {
             return true;
         }
 
-        // self.charts.sort_by(|a, b| {
-        //     b.uv_area
-        //         .partial_cmp(&a.uv_area)
-        //         .unwrap_or(std::cmp::Ordering::Equal)
-        // });
-
-        // self.charts.sort_by(|a, b| {
-        //     b.uv_bounds_area
-        //         .partial_cmp(&a.uv_bounds_area)
-        //         .unwrap_or(std::cmp::Ordering::Equal)
-        // });
-
-        self.charts.sort_by(|a, b| {
-            let score_a = a.uv_bounds_area * a.uv_area;
-            let score_b = b.uv_bounds_area * b.uv_area;
-
-            score_b
-                .partial_cmp(&score_a)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-
         let total_area: f64 = self.charts.iter().map(|x| x.uv_area).sum();
         if total_area == 0.0 {
             return false;
         }
 
-        let maximum_scale = (self.area / total_area).sqrt() as f32;
+        // Charts can't use more area than there is, or be larger than the lightmap
+        let mut maximum_scale = (self.area / total_area).sqrt() as f32;
+        for chart in &self.charts {
+            let size = chart.unscaled_size();
+            maximum_scale = maximum_scale.min(self.width as f32 / size.x);
+            maximum_scale = maximum_scale.min(self.height as f32 / size.y);
+        }
+
+        // None of the orders is the best for every scene, so all of them are tried for each scale
+        let mut orders = [
+            self.sorted_charts(|_, size| size.y),
+            self.sorted_charts(|_, size| size.x + size.y),
+            self.sorted_charts(|_, size| size.x * size.y),
+            self.sorted_charts(|chart, _| (chart.uv_bounds_area * chart.uv_area) as f32),
+        ];
 
         let mut low = 0.0_f32;
         let mut high = maximum_scale;
-        let mut scale_guess = maximum_scale * 0.75;
+        let mut scale_guess = maximum_scale * 0.95;
+
+        let mut shrink = 0.9;
 
         let mut best_scale = 0.0_f32;
         let mut best_placements: Option<Vec<(u32, u32)>> = None;
@@ -453,19 +468,23 @@ impl UVPacker {
                 return false;
             }
 
-            if let Some(placements) = self.try_pack_at_scale(scale_guess) {
-                if scale_guess > best_scale {
-                    best_scale = scale_guess;
-                    best_placements = Some(placements);
-                }
+            if let Some(placements) = self.try_pack_at_scale(scale_guess, &mut orders) {
                 low = scale_guess;
-                scale_guess = (scale_guess + high) * 0.5;
+                best_scale = scale_guess;
+                best_placements = Some(placements);
             } else {
                 high = scale_guess;
-                scale_guess = (low + scale_guess) * 0.5;
             }
 
-            if high - low < 1e-4 {
+            scale_guess = if best_placements.is_some() {
+                (low + high) * 0.5
+            } else {
+                // still too large, take larger and larger steps until the first one fits
+                shrink *= 0.95;
+                high * shrink
+            };
+
+            if high - low < high * 0.001 {
                 break;
             }
         }
@@ -481,8 +500,6 @@ impl UVPacker {
             chart.placed_offset = (ox, oy);
 
             chart.scale_uvs_from_base(best_scale);
-            let bm = Bitmap::rasterize(chart);
-            chart.bitmap = bm;
 
             // final_scale already includes user and world scale multipliers
             let s = chart.final_scale;
@@ -573,132 +590,261 @@ impl UVPacker {
         true
     }
 
-    fn try_pack_at_scale(&mut self, scale: f32) -> Option<Vec<(u32, u32)>> {
-        let brute_force = self.brute_force;
-
-        self.charts.par_iter_mut().for_each(|chart| {
-            chart.scale_uvs_from_base(scale);
-            chart.bitmap = Bitmap::rasterize(chart);
-        });
-
-        let mut target = Bitmap::new(self.width, self.height);
-        let mut placements: Vec<(u32, u32)> = Vec::with_capacity(self.charts.len());
-
-        let mut cursor = (0_u32, 0_u32);
-        let mut hole_filling = false;
-
+    /// Chart indices from the largest to the smallest `key`, which gets the chart and its unscaled size
+    fn sorted_charts(&self, key: impl Fn(&Chart, Vec2) -> f32) -> Vec<u32> {
+        let mut keys = Vec::with_capacity(self.charts.len());
         for chart in &self.charts {
-            let (cw, ch) = (chart.bitmap.width, chart.bitmap.height);
-
-            if cw == 0 || ch == 0 {
-                placements.push((0, 0));
-                continue;
-            }
-            if cw > self.width || ch > self.height {
-                return None;
-            }
-
-            let start = if brute_force { (0, 0) } else { cursor };
-
-            let placed = find_placement(&target, &chart.bitmap, start.0, start.1).or_else(|| {
-                if !brute_force && !hole_filling {
-                    if self.hole_filling {
-                        hole_filling = true;
-                        cursor = (0, 0);
-                        find_placement(&target, &chart.bitmap, 0, 0)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            });
-
-            let (ox, oy) = placed?;
-
-            target.paint(&chart.bitmap, ox, oy);
-            placements.push((ox, oy));
-
-            if !brute_force {
-                cursor = (ox + cw, oy);
-                if cursor.0 >= self.width {
-                    cursor = (0, oy + 1);
-                }
-            }
+            keys.push(key(chart, chart.unscaled_size()));
         }
 
-        self.target = Some(target);
+        let mut order: Vec<u32> = (0..self.charts.len() as u32).collect();
+        order.sort_by(|&a, &b| keys[b as usize].total_cmp(&keys[a as usize]));
+        order
+    }
 
+    /// Returns the offset of each chart
+    fn try_pack_at_scale(
+        &mut self,
+        scale: f32,
+        orders: &mut [Vec<u32>],
+    ) -> Option<Vec<(u32, u32)>> {
+        // Moving charts only helps when there are few, with many the small ones fill the gaps anyway
+        let retries = if self.charts.len() <= 1000 { 5 } else { 0 };
+
+        self.charts
+            .par_iter_mut()
+            .for_each(|chart| chart.rasterize(scale));
+
+        let mut covered = 0;
+        for chart in &self.charts {
+            covered += chart.bitmap.count_pixels();
+        }
+        let total = self.width as u64 * self.height as u64;
+        if covered > total {
+            return None;
+        }
+
+        let results: Vec<Option<Vec<(u32, u32)>>> = orders
+            .par_iter_mut()
+            .map(|order| {
+                for _ in 0..=retries {
+                    match self.place_charts(order) {
+                        Ok(placements) => return Some(placements),
+                        Err(0) => return None,
+                        Err(failed) => {
+                            // the scale is far too large if a lot is still missing
+                            let mut unplaced = 0;
+                            for &chart in &order[failed..] {
+                                unplaced += self.charts[chart as usize].bitmap.count_pixels();
+                            }
+                            if self.charts.len() > 100 && unplaced > total / 20 {
+                                return None;
+                            }
+
+                            // place the chart that didn't fit earlier and try again
+                            let chart = order.remove(failed);
+                            order.insert(failed / 2, chart);
+                        }
+                    }
+                }
+                None
+            })
+            .collect();
+
+        let placements = results.into_iter().flatten().next()?;
+        self.coverage = covered as f32 / total as f32;
         Some(placements)
     }
 
+    /// Places each chart at the lowest free spot. Returns the offset of each chart, or the position
+    /// in `order` of the first one that doesn't fit.
+    fn place_charts(&self, order: &[u32]) -> Result<Vec<(u32, u32)>, usize> {
+        let mut atlas = Atlas::new(self.width, self.height);
+        let mut placements = vec![(0, 0); self.charts.len()];
+
+        // Row of the last chart with the same size, there is usually no space for another one below
+        let mut start_rows: HashMap<(u32, u32), u32> = HashMap::new();
+
+        for (i, &chart_index) in order.iter().enumerate() {
+            let chart = &self.charts[chart_index as usize];
+            let size = (chart.bitmap.width, chart.bitmap.height);
+            let start_row = start_rows.get(&size).copied().unwrap_or(0);
+
+            let Some((x, y)) = atlas.find_placement(chart, start_row) else {
+                return Err(i);
+            };
+
+            atlas.place(&chart.bitmap, x, y);
+            start_rows.insert(size, y);
+            placements[chart_index as usize] = (x, y);
+        }
+
+        Ok(placements)
+    }
+
+    /// Part of the lightmap that is used by the charts, including their margin
     pub fn get_coverage(&self) -> f32 {
-        let Some(target) = &self.target else {
-            return 0.0;
-        };
-
-        let mut occupied = 0u64;
-
-        for word in &target.pixels {
-            occupied += word.count_ones() as u64;
-        }
-
-        let total = (target.width as u64) * (target.height as u64);
-
-        if total == 0 {
-            0.0
-        } else {
-            occupied as f32 / total as f32
-        }
+        self.coverage
     }
 
     #[cfg(test)]
     pub fn charts(&self) -> &[Chart] {
         &self.charts
     }
+
+    /// All charts drawn where they were placed
+    #[cfg(test)]
+    pub fn atlas_bitmap(&self) -> Bitmap {
+        let mut atlas = Bitmap::new(self.width, self.height);
+        for chart in &self.charts {
+            let mut uvs = chart.base_uvs.clone();
+            for uv in &mut uvs {
+                *uv *= chart.final_scale;
+            }
+            let mut bitmap = Bitmap::empty();
+            bitmap.rasterize(&uvs, &chart.indices);
+            atlas.paint(&bitmap, chart.placed_offset.0, chart.placed_offset.1);
+        }
+        atlas
+    }
 }
 
-fn find_placement(
-    target: &Bitmap,
-    chart: &Bitmap,
-    start_x: u32,
-    start_y: u32,
-) -> Option<(u32, u32)> {
-    if chart.width > target.width || chart.height > target.height {
-        return None;
-    }
+/// Start and length of the longest run of set bits, or of unset ones with `unset`
+fn longest_run(words: &[u64], unset: bool) -> (u32, u32) {
+    let mut longest = (0, 0);
+    let mut run = 0;
 
-    let max_x = target.width - chart.width;
-    let max_y = target.height - chart.height;
+    for (i, &word) in words.iter().enumerate() {
+        let word_end = (i as u32 + 1) * 64;
+        let mut bits = if unset { !word } else { word };
+        let mut remaining = 64;
 
-    let mut y = start_y;
-    let mut x = start_x;
+        while remaining > 0 {
+            let ones = bits.trailing_ones().min(remaining);
+            run += ones;
+            if ones == remaining {
+                break; // continues in the next word
+            }
 
-    if y > max_y {
-        return None;
-    }
-    if x > max_x {
-        x = 0;
-        y += 1;
-        if y > max_y {
-            return None;
+            if run > longest.1 {
+                longest = (word_end - remaining + ones - run, run);
+            }
+            run = 0;
+            bits >>= ones;
+            remaining -= ones;
+
+            if bits == 0 {
+                break;
+            }
+            let zeros = bits.trailing_zeros();
+            bits >>= zeros;
+            remaining -= zeros;
         }
     }
 
-    loop {
-        match target.overlap_skip(chart, x, y) {
-            None => return Some((x, y)),
-            Some(skip) => {
-                x += skip;
-                if x > max_x {
-                    x = 0;
-                    y += 1;
-                    if y > max_y {
-                        return None;
-                    }
+    if run > longest.1 {
+        longest = (words.len() as u32 * 64 - run, run);
+    }
+    longest
+}
+
+/// The lightmap while it's being filled with charts
+struct Atlas {
+    bitmap: Bitmap,
+    /// Longest run of free pixels in each row
+    free_runs: Vec<u32>,
+    /// All rows before this one are full
+    first_free_row: u32,
+}
+
+impl Atlas {
+    fn new(width: u32, height: u32) -> Self {
+        Self {
+            bitmap: Bitmap::new(width, height),
+            free_runs: vec![width; height as usize],
+            first_free_row: 0,
+        }
+    }
+
+    fn place(&mut self, chart: &Bitmap, x: u32, y: u32) {
+        self.bitmap.paint(chart, x, y);
+
+        for row in y..y + chart.height {
+            self.free_runs[row as usize] = longest_run(self.bitmap.row(row), true).1;
+        }
+        while self.first_free_row < self.bitmap.height
+            && self.free_runs[self.first_free_row as usize] == 0
+        {
+            self.first_free_row += 1;
+        }
+    }
+
+    /// First position where the chart doesn't overlap anything, row by row from `start_row`
+    fn find_placement(&self, chart: &Chart, start_row: u32) -> Option<(u32, u32)> {
+        let (width, height) = (chart.bitmap.width, chart.bitmap.height);
+        if width > self.bitmap.width || height > self.bitmap.height {
+            return None;
+        }
+
+        let max_x = self.bitmap.width - width;
+        let max_y = self.bitmap.height - height;
+
+        // Chart row that didn't fit last, it's checked first because it probably won't fit again
+        let mut last_row = 0;
+
+        for y in start_row.max(self.first_free_row)..=max_y {
+            // Skip the whole row if any row of the chart is wider than the space that is left
+            let too_wide =
+                |row: u32| self.free_runs[(y + row) as usize] < chart.row_runs[row as usize].1;
+            if too_wide(last_row) {
+                continue;
+            }
+            if let Some(row) = (0..height).find(|&row| too_wide(row)) {
+                last_row = row;
+                continue;
+            }
+
+            let mut x = 0;
+            while x <= max_x {
+                let Some(skip) = self.overlap_skip(&chart.bitmap, x, y, &mut last_row) else {
+                    return Some((x, y));
+                };
+
+                // move to the next gap with enough space for the row that overlaps
+                let (start, length) = chart.row_runs[last_row as usize];
+                let from = x + skip + start;
+                match self.bitmap.next_free_run(y + last_row, from, length) {
+                    Some(free) => x = free - start,
+                    None => break,
                 }
             }
         }
+
+        None
+    }
+
+    /// None if the chart fits, otherwise how far it has to move to get past the overlapping pixels.
+    /// `last_row` is set to the chart row that overlaps.
+    fn overlap_skip(&self, chart: &Bitmap, x: u32, y: u32, last_row: &mut u32) -> Option<u32> {
+        let skip = self.bitmap.row_overlap_skip(chart, *last_row, x, y);
+        if skip.is_some() {
+            return skip;
+        }
+
+        // rows next to each other are similar, checking distant ones first finds an overlap sooner
+        const STEP: u32 = 16;
+        for first in 0..STEP {
+            let mut row = first;
+            while row < chart.height {
+                let skip = self.bitmap.row_overlap_skip(chart, row, x, y);
+                if skip.is_some() {
+                    *last_row = row;
+                    return skip;
+                }
+                row += STEP;
+            }
+        }
+        None
     }
 }
 
@@ -783,29 +929,43 @@ impl Bitmap {
         }
     }
 
-    fn rasterize(chart: &Chart) -> Self {
+    #[inline]
+    fn row(&self, y: u32) -> &[u64] {
+        let start = y as usize * self.row_stride;
+        &self.pixels[start..start + self.row_stride]
+    }
+
+    fn count_pixels(&self) -> u64 {
+        let mut count = 0;
+        for word in &self.pixels {
+            count += word.count_ones() as u64;
+        }
+        count
+    }
+
+    fn rasterize(&mut self, uvs: &[Vec2], indices: &[u32]) {
         let mut max_x = 0.0_f32;
         let mut max_y = 0.0_f32;
-        for uv in &chart.uvs {
+        for uv in uvs {
             max_x = max_x.max(uv.x);
             max_y = max_y.max(uv.y);
         }
 
-        let width = ((max_x + 1.5).floor() as i32 + 1) as u32;
-        let height = ((max_y + 1.5).floor() as i32 + 1) as u32;
+        self.width = ((max_x + 1.5).floor() as i32 + 1) as u32;
+        self.height = ((max_y + 1.5).floor() as i32 + 1) as u32;
+        self.row_stride = (self.width as usize + 63) / 64;
+        self.pixels.clear();
+        self.pixels
+            .resize(self.row_stride * self.height as usize, 0);
 
         let uv_offset = Vec2::new(1.0, 1.0);
 
-        let mut bm = Self::new(width, height);
-
-        for chunk in chart.indices.chunks_exact(3) {
-            let a = chart.uvs[chunk[0] as usize] + uv_offset;
-            let b = chart.uvs[chunk[1] as usize] + uv_offset;
-            let c = chart.uvs[chunk[2] as usize] + uv_offset;
-            rasterize_triangle_bilinear(a, b, c, &mut bm);
+        for chunk in indices.chunks_exact(3) {
+            let a = uvs[chunk[0] as usize] + uv_offset;
+            let b = uvs[chunk[1] as usize] + uv_offset;
+            let c = uvs[chunk[2] as usize] + uv_offset;
+            rasterize_triangle_bilinear(a, b, c, self);
         }
-
-        bm
     }
 
     #[cfg(test)]
@@ -842,42 +1002,61 @@ impl Bitmap {
         (self.row_stride * 64) as u32
     }
 
-    fn overlap_skip(&self, other: &Bitmap, ox: u32, oy: u32) -> Option<u32> {
+    /// First set pixel from `from`, or the end of the row
+    #[inline]
+    fn next_used(&self, y: u32, from: u32) -> u32 {
+        let row = self.row(y);
+        let mut mask = u64::MAX << (from % 64);
+        for i in from as usize / 64..row.len() {
+            let used = row[i] & mask;
+            if used != 0 {
+                return (i * 64) as u32 + used.trailing_zeros();
+            }
+            mask = u64::MAX;
+        }
+        (row.len() * 64) as u32
+    }
+
+    /// Start of the first gap from `from` with at least `length` free pixels
+    fn next_free_run(&self, y: u32, from: u32, length: u32) -> Option<u32> {
+        let end = (self.row_stride * 64) as u32;
+        let mut start = self.next_free(y, from);
+        while start < end {
+            let used = self.next_used(y, start);
+            if used - start >= length {
+                return Some(start);
+            }
+            start = self.next_free(y, used);
+        }
+        None
+    }
+
+    /// If row `cy` of the other bitmap overlaps at this offset, returns the distance to the next free pixel
+    #[inline]
+    fn row_overlap_skip(&self, other: &Bitmap, cy: u32, ox: u32, oy: u32) -> Option<u32> {
         let word_off = ox as usize / 64;
         let shift = ox % 64;
+        let ty = oy + cy;
+        let trow = self.row(ty);
 
-        for cy in 0..other.height {
-            let ty = oy + cy;
-            if ty >= self.height {
-                break;
+        for (cw, &word) in other.row(cy).iter().enumerate() {
+            if word == 0 {
+                continue;
             }
-            let trow = ty as usize * self.row_stride;
-            let crow = cy as usize * other.row_stride;
+            let tw = word_off + cw;
 
-            for cw in 0..other.row_stride {
-                let word = other.pixels[crow + cw];
-                if word == 0 {
-                    continue;
+            if tw < trow.len() {
+                let hit = trow[tw] & (word << shift);
+                if hit != 0 {
+                    let p = (tw * 64) as u32 + hit.trailing_zeros();
+                    return Some(self.next_free(ty, p) - p);
                 }
-                let tw = trow + word_off + cw;
-                let col_in_row = (word_off + cw) * 64;
-
-                if tw < self.pixels.len() {
-                    let hit = self.pixels[tw] & (word << shift);
-                    if hit != 0 {
-                        let p = (col_in_row as u32) + hit.trailing_zeros();
-                        return Some(self.next_free(ty, p) - p);
-                    }
-                }
-                if shift > 0 {
-                    let hi = word >> (64 - shift);
-                    if hi != 0 && tw + 1 < self.pixels.len() {
-                        let hit = self.pixels[tw + 1] & hi;
-                        if hit != 0 {
-                            let p = (col_in_row as u32) + 64 + hit.trailing_zeros();
-                            return Some(self.next_free(ty, p) - p);
-                        }
-                    }
+            }
+            if shift > 0 && tw + 1 < trow.len() {
+                let hit = trow[tw + 1] & (word >> (64 - shift));
+                if hit != 0 {
+                    let p = (tw * 64) as u32 + 64 + hit.trailing_zeros();
+                    return Some(self.next_free(ty, p) - p);
                 }
             }
         }
@@ -953,8 +1132,6 @@ pub unsafe extern "C" fn uvpacker_create(
     width: u32,
     height: u32,
     iterations: u32,
-    brute_force: bool,
-    hole_filling: bool,
     split_charts: bool,
     world_scale_exponent: f32,
 ) -> *mut UVPacker {
@@ -962,8 +1139,6 @@ pub unsafe extern "C" fn uvpacker_create(
         width,
         height,
         iterations,
-        brute_force,
-        hole_filling,
         split_charts,
         world_scale_exponent,
     ))) as *mut UVPacker
@@ -1132,6 +1307,74 @@ pub unsafe extern "C" fn uvpacker_destroy(handle: *mut UVPacker) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Finds the texels bilinear filtering reads for each chart from the packed UVs,
+    /// no texel can be used by two charts
+    #[test]
+    fn packer_charts_never_share_texels() {
+        const SIZE: i32 = 256;
+
+        let mut seed = 7u32;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+
+        for charts_count in [1, 2, 7, 40, 300, 1500] {
+            let mut packer = UVPacker::new(SIZE as u32, SIZE as u32, 10, false, 0.0);
+            for mesh_id in 0..charts_count {
+                // triangle fans, so there are concave charts with space for others inside
+                let size = Vec2::new(0.1 + random(), 0.1 + random() * random() * 3.0);
+                let mut uvs = vec![size * 0.5];
+                let mut indices = Vec::new();
+                for i in 0..9 {
+                    let angle = i as f32 / 9.0 * std::f32::consts::TAU;
+                    let radius = 0.1 + 0.4 * random();
+                    uvs.push(size * (0.5 + Vec2::from_angle(angle) * radius));
+                    indices.extend([0, 1 + i, 1 + (i + 1) % 9]);
+                }
+                let positions = vec![Vec3::ZERO; uvs.len()];
+                packer.add_mesh(&positions, &uvs, &indices, 1.0, mesh_id, None);
+            }
+            assert!(packer.pack());
+
+            let mut owners = vec![usize::MAX; (SIZE * SIZE) as usize];
+            for chart in packer.charts() {
+                for triangle in chart.indices.chunks_exact(3) {
+                    let [a, b, c] =
+                        [0, 1, 2].map(|i| chart.uvs[triangle[i] as usize].as_dvec2() * SIZE as f64);
+                    assert!(a.min(b).min(c).min_element() >= 0.0);
+                    assert!(a.max(b).max(c).max_element() <= SIZE as f64);
+
+                    const STEPS: usize = 24;
+                    for i in 0..=STEPS {
+                        for j in 0..=STEPS - i {
+                            let (u, v) = (i as f64 / STEPS as f64, j as f64 / STEPS as f64);
+                            let p = a + (b - a) * u + (c - a) * v - 0.5;
+
+                            for offset in [DVec2::ZERO, DVec2::X, DVec2::Y, DVec2::ONE] {
+                                let texel = p.floor() + offset;
+                                let weight = 1.0 - (p - texel).abs();
+                                // not read, or only by rounding error
+                                if weight.x * weight.y < 0.001 {
+                                    continue;
+                                }
+                                let x = (texel.x as i32).clamp(0, SIZE - 1);
+                                let y = (texel.y as i32).clamp(0, SIZE - 1);
+                                let owner = &mut owners[(y * SIZE + x) as usize];
+                                if *owner == usize::MAX {
+                                    *owner = chart.mesh_id;
+                                }
+                                assert_eq!(*owner, chart.mesh_id, "charts leak at {x} {y}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// A missing pixel lets charts overlap and leak into each other
     #[test]

@@ -531,7 +531,6 @@ namespace Glim
 
                 // var hashData = new uint[4];
                 // hashData[0] = (uint)lightmapGroup.resolution;
-                // hashData[1] = lightmapGroup.holeFilling ? 1u : 0u;
                 // hashData[2] = lightmapGroup.packingIterations;
                 // hashData[3] = (uint)BitConverter.SingleToInt32Bits(lightmapGroup.scaleExponent);
 
@@ -551,11 +550,9 @@ namespace Glim
                         var sw = new Stopwatch();
                         sw.Start();
 
-                        bool bruteForce = lightmapGroup.bruteForce;
-                        bool holeFilling = lightmapGroup.holeFilling;
                         float worldScaleExponent = lightmapGroup.scaleExponent;
                         bool split = lightmapGroup.packingType == UVPackingType.SplitCharts;
-                        var packer = UVPacking.uvpacker_create(lightmapGroup.Width, lightmapGroup.Height, lightmapGroup.packingIterations, bruteForce, holeFilling, split, worldScaleExponent);
+                        var packer = UVPacking.uvpacker_create(lightmapGroup.Width, lightmapGroup.Height, lightmapGroup.packingIterations, split, worldScaleExponent);
                         string progressTitle = $"Packing UVs (group {groupIndex + 1}/{groupMap.Count})";
                         try
                         {
@@ -617,7 +614,7 @@ namespace Glim
 
                             if (!success)
                             {
-                                throw new Exception("UV Packing failed, try increasing lightmap resolution, packing iteration count or brute force mode or disable ensure padding");
+                                throw new Exception("UV Packing failed, try increasing the lightmap resolution or packing iterations");
                             }
 
                             sw.Stop();
