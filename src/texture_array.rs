@@ -153,6 +153,7 @@ impl TextureArray {
                 vk.device.destroy_image(tex.image, None);
             }
         }
+        self.textures.clear();
 
         if !self.memory.is_null() {
             unsafe { vk.device.free_memory(self.memory, None) };

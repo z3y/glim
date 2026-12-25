@@ -413,7 +413,12 @@ namespace Glim
 
                     var mpb = new MaterialPropertyBlock();
 
-                    mpb.SetColor("_LightColor", l.color);//todo temperature
+                    var color = l.color;
+                    if (l.useColorTemperature)
+                    {
+                        color *= Mathf.CorrelatedColorTemperatureToRGB(l.colorTemperature).gamma;
+                    }
+                    mpb.SetColor("_LightColor", color);
                     mpb.SetFloat("_LightIntensity", l.intensity);
 
 #if UNITY_6000_6_OR_NEWER

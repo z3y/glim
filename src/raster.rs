@@ -758,13 +758,27 @@ pub fn dilate_shadowmask(color: &mut [Vec4], coverage: &[f32], resolution: usize
     }
 }
 
+/// Each level of `block_average_fill` averages blocks of this size
+const FILL_BLOCK: usize = 4;
+
+/// Length of the copy buffer used by `block_average_fill`, a color and a weight for every level
+pub fn block_average_fill_copy_len(resolution: usize) -> usize {
+    let mut size = resolution;
+    let mut total = 0;
+    while size > 1 {
+        size = (size + FILL_BLOCK - 1) / FILL_BLOCK;
+        total += size * size;
+    }
+    total * 2
+}
+
 pub fn block_average_fill(
     pixels: &mut [Vec4],
     copy: &mut [Vec4],
     mask: &[bool],
     resolution: usize,
 ) {
-    const BLOCK: usize = 4;
+    const BLOCK: usize = FILL_BLOCK;
 
     // level 0 = pixels, level l = (level l-1) reduced 4x4
     let mut sizes = [0usize; 16];

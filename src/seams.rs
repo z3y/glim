@@ -78,73 +78,40 @@ fn vec2_eq_approx(a: Vec2, b: Vec2) -> bool {
     (a - b).length_squared() < EPS * EPS
 }
 
-// todo seam fixer should probably decode oct normals when testing equality
+/// Compare decoded normals. Around -Z almost equal normals can be in opposite corners of the
+/// octahedral map.
+#[inline]
+fn normals_eq_approx(a: Vec3, b: Vec3) -> bool {
+    const EPS: f32 = 0.002;
+    (a - b).length_squared() < EPS * EPS
+}
 
 pub fn find_seams(mesh: &Mesh, flip_uv_y: bool) -> Vec<Seam> {
     let start_time = std::time::Instant::now();
 
     let verts = &mesh.vertices;
 
+    // same position and normal, but not connected in the lightmap
+    let is_split = |a: u32, b: u32| -> bool {
+        let (a, b) = (&verts[a as usize], &verts[b as usize]);
+        vec3_eq_approx(a.position, b.position)
+            && !vec2_eq_approx(a.uv, b.uv)
+            && normals_eq_approx(a.decode_normal(), b.decode_normal())
+    };
+
+    // 1 if the edges are split, 2 if they are split and have opposite directions
     let is_seam = |e0: &Edge, e1: &Edge| -> u8 {
-        let ve0a = mesh.vertices[e0.a as usize];
-        let pa0 = ve0a.position;
-        let na0 = ve0a.normal_octahedron;
-        let uva0 = ve0a.uv;
-
-        let ve1a = mesh.vertices[e1.a as usize];
-        let pb0 = ve1a.position;
-        let nb0 = ve1a.normal_octahedron;
-        let uvb0 = ve1a.uv;
-
-        if ve0a.group() != ve1a.group() || !ve1a.fix_seams() {
+        let (v0, v1) = (&verts[e0.a as usize], &verts[e1.a as usize]);
+        if v0.group() != v1.group() || !v1.fix_seams() {
             return 0;
         }
 
-        let positions_equal = vec3_eq_approx(pa0, pb0);
-        let normals_equal = vec2_eq_approx(na0, nb0);
-        let uvs_equal = vec2_eq_approx(uva0, uvb0);
-
-        if positions_equal && normals_equal && !uvs_equal {
-            let ve0b = mesh.vertices[e0.b as usize];
-            let pa1 = ve0b.position;
-            let na1 = ve0b.normal_octahedron;
-            let uva1 = ve0b.uv;
-
-            let ve1b = mesh.vertices[e1.b as usize];
-            let pb1 = ve1b.position;
-            let nb1 = ve1b.normal_octahedron;
-            let uvb1 = ve1b.uv;
-
-            let positions_equal = vec3_eq_approx(pa1, pb1);
-            let normals_equal = vec2_eq_approx(na1, nb1);
-            let uvs_equal = vec2_eq_approx(uva1, uvb1);
-
-            if positions_equal && normals_equal && !uvs_equal {
-                return 1;
-            }
+        if is_split(e0.a, e1.a) && is_split(e0.b, e1.b) {
+            return 1;
         }
-
-        let ve1b = mesh.vertices[e1.b as usize];
-        let positions_equal = vec3_eq_approx(pa0, ve1b.position);
-        let normals_equal = vec2_eq_approx(na0, ve1b.normal_octahedron);
-        let uvs_equal = vec2_eq_approx(uva0, ve1b.uv);
-
-        if positions_equal && normals_equal && !uvs_equal {
-            let ve0b = mesh.vertices[e0.b as usize];
-            let pa1 = ve0b.position;
-            let na1 = ve0b.normal_octahedron;
-            let uva1 = ve0b.uv;
-
-            let ve1a = mesh.vertices[e1.a as usize];
-            let positions_equal = vec3_eq_approx(pa1, ve1a.position);
-            let normals_equal = vec2_eq_approx(na1, ve1a.normal_octahedron);
-            let uvs_equal = vec2_eq_approx(uva1, ve1a.uv);
-
-            if positions_equal && normals_equal && !uvs_equal {
-                return 2;
-            }
+        if is_split(e0.a, e1.b) && is_split(e0.b, e1.a) {
+            return 2;
         }
-
         0
     };
 
@@ -549,4 +516,49 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
         sum += a[i] * b[i];
     }
     sum
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::Vertex;
+
+    /// Two triangles sharing an edge that is split in the lightmap, facing every direction.
+    /// Their normals only differ by the rounding error of a rotated mesh.
+    #[test]
+    fn seams_found_for_every_normal() {
+        const NOISE: f32 = 1e-7;
+
+        for normal in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::ONE.normalize()] {
+            for normal in [normal, -normal] {
+                let vertex = |x: f32, y: f32, u: f32, noise: f32| -> Vertex {
+                    let tangent = normal.any_orthonormal_vector();
+                    let position = tangent * x + normal.cross(tangent) * y;
+                    let normal = (normal + Vec3::splat(noise)).normalize();
+                    let flags = Vertex::FIX_SEAMS_BIT;
+                    Vertex::new(position, normal, Vec2::new(u, y * 0.4), 0, 64, flags)
+                };
+
+                let mesh = Mesh {
+                    vertices: vec![
+                        vertex(0.0, 0.0, 0.0, NOISE),
+                        vertex(1.0, 0.0, 0.4, NOISE),
+                        vertex(1.0, 1.0, 0.4, NOISE),
+                        vertex(1.0, 0.0, 0.6, -NOISE),
+                        vertex(2.0, 0.0, 1.0, -NOISE),
+                        vertex(1.0, 1.0, 0.6, -NOISE),
+                    ],
+                    tangents: Vec::new(),
+                    indices: vec![0, 1, 2, 3, 4, 5],
+                    main_uvs: Vec::new(),
+                    transparent: false,
+                    no_shadows: false,
+                    original_normals: Vec::new(),
+                };
+
+                let seams = find_seams(&mesh, true);
+                assert_eq!(seams.len(), 1, "normal {normal:?}");
+            }
+        }
+    }
 }

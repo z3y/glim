@@ -17,9 +17,10 @@ use crate::lights::LightType;
 use crate::mesh::GEOMETRIES_VARIANTS;
 use crate::meta::{MetaType, write_unity_texture_meta};
 use crate::raster::{
-    Texels, block_average_fill, build_compaction, decompact_combined_sh, decompact_diffuse,
-    decompact_directional, decompact_shadowmask, dilate_shadowmask, dilate_texture,
-    encode_directional, luminance, rasterize_texels, render_normals,
+    Texels, block_average_fill, block_average_fill_copy_len, build_compaction,
+    decompact_combined_sh, decompact_diffuse, decompact_directional, decompact_shadowmask,
+    dilate_shadowmask, dilate_texture, encode_directional, luminance, rasterize_texels,
+    render_normals,
 };
 use crate::seams::{Seam, fix_seams};
 use crate::scene::{Scene, build_meshes};
@@ -2651,6 +2652,30 @@ fn render_lightmaps(app: &mut Glim) {
         &lightmaps_info,
     );
 
+    bake_light_probes(
+        app,
+        mixed_start,
+        mixed_count,
+        &compaction_buffer,
+        &lightmaps_info,
+        &lightmap_texels,
+    );
+
+    let mut buffer = vec![Vec4::ZERO; max_resolution * max_resolution];
+    bake_shadowmasks(app, &texels, &mut buffer);
+
+    // Everything is traced at this point. The denoiser needs a lot of VRAM,
+    // free what is only used for tracing before it's loaded.
+    app.compacted_visibility.destroy(&app.vk);
+    compaction_buffer.destroy(&app.vk);
+    drop(compaction_buffer);
+    lightmaps_info.destroy(&app.vk);
+    drop(lightmaps_info);
+    app.albedo_array.destroy(&app.vk);
+    app.emission_array.destroy(&app.vk);
+    app.cookie_array.destroy(&app.vk);
+    app.alphas_array.destroy(&app.vk);
+
     let mut readback_buffer = Buffer::empty(
         &app.vk,
         "Readback Buffer".to_owned(),
@@ -2679,6 +2704,8 @@ fn render_lightmaps(app: &mut Glim) {
 
         app.vk.end_single_use_cmd(cmd);
     }
+    lightmap_texels.destroy(&app.vk);
+    drop(lightmap_texels);
 
     let readback_buffer_slice: &[f32] = unsafe {
         std::slice::from_raw_parts(
@@ -2716,9 +2743,14 @@ fn render_lightmaps(app: &mut Glim) {
         }
     }
 
-    let mut buffer = vec![Vec4::ZERO; max_resolution * max_resolution];
     let mut mask = vec![false; max_resolution * max_resolution];
-    let mut buffer_copy = vec![Vec4::ZERO; max_resolution * max_resolution];
+
+    // only the normals of directional lightmaps need the full resolution
+    let copy_len = match app.config.lightmap_mode {
+        LightmapMode::DominantDirection => max_resolution * max_resolution,
+        _ => block_average_fill_copy_len(max_resolution),
+    };
+    let mut buffer_copy = vec![Vec4::ZERO; copy_len];
 
     for group_index in 0..app.groups.len() {
         let group = &app.groups[group_index];
@@ -2968,31 +3000,8 @@ fn render_lightmaps(app: &mut Glim) {
             write_unity_texture_meta(MetaType::Directional, &full_path, &group.directional_guid);
         }
     }
-    drop(buffer_copy);
     readback_buffer.destroy(&app.vk);
     drop(readback_buffer);
-
-    bake_shadowmasks(app, &texels, &mut buffer);
-
-    drop(buffer);
-
-    bake_light_probes(
-        app,
-        mixed_start,
-        mixed_count,
-        &compaction_buffer,
-        &lightmaps_info,
-        &lightmap_texels,
-    );
-
-    app.compacted_visibility.destroy(&app.vk);
-
-    compaction_buffer.destroy(&app.vk);
-    drop(compaction_buffer);
-    lightmaps_info.destroy(&app.vk);
-    drop(lightmaps_info);
-    lightmap_texels.destroy(&app.vk);
-    drop(lightmap_texels);
 
     Log::msg(&format!("Benchmarks: {:?}", app.benchmarks));
 }

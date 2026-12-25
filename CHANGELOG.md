@@ -16,7 +16,11 @@
   - Packing Iterations is now at least 10
 - Large bakes are a lot faster before and after the GPU part
   - Reading back the lightmaps, fixing seams and preparing the texels are faster
+- Lower peak memory while denoising, light probes and shadowmasks are now baked before it
+  - An 8192 lightmap with Mono SH uses about 4.5 GB less memory and 1 GB less VRAM at the peak
 - Fixed failed bakes continuing as if they were successful
+- Fixed seams not being found on some surfaces facing exactly along the Z axis
+- Fixed light meshes in reflection probes ignoring the color temperature
 - Fixed a possible crash when closing the preview
 - Fixed bakes not cancelling while baking shadowmasks
 - Fixed bakes failing with an out of memory error in scenes saved with an unknown lightmap mode, the error now says to select it again
