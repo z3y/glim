@@ -1,4 +1,5 @@
 use glam::{Vec2, Vec3, Vec4, vec3, vec4};
+use rayon::slice::ParallelSliceMut;
 
 use crate::{LightmapGroup, Mesh, bindings::MonoShDecode};
 
@@ -308,6 +309,8 @@ pub fn decompact_shadowmask(
 
     let buffer = &mut buffer[0..count];
     buffer.fill(Vec4::ZERO);
+
+    buffer_coverage.fill(0.0);
 
     // shadowmask is only baked for front faces
     for compacted_index in 0..all.front_count {
@@ -1011,8 +1014,12 @@ pub fn rasterize_texels(
         let cell = t.cell(resolution);
         ((group_index as u64) << 32) | cell as u64
     };
-    visibility_and_coverage
-        .sort_unstable_by(|a, b| key(a).cmp(&key(b)).then_with(|| b.1.total_cmp(&a.1)));
+    visibility_and_coverage.par_sort_unstable_by(|a, b| {
+        key(a)
+            .cmp(&key(b))
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| a.0.primitive_id.cmp(&b.0.primitive_id))
+    });
 
     let mut visibility = Vec::with_capacity(visibility_and_coverage.len());
     let mut coverage = Vec::with_capacity(visibility_and_coverage.len());

@@ -6,9 +6,14 @@
   - Script changes during a bake are reloaded after it finishes
   - The preview is stopped before scripts reload
 - Meshes are copied to the native library once and shared by all renderers using them, bakes start faster and use less memory while starting
+- Large bakes are a lot faster before and after the GPU part
+  - UV packing is about 5x faster with the same result
+  - Reading back the lightmaps, fixing seams and preparing the texels are faster
 - Fixed failed bakes continuing as if they were successful
 - Fixed a possible crash when closing the preview
 - Fixed bakes not cancelling while baking shadowmasks
+- Fixed bakes failing with an out of memory error in scenes saved with an unknown lightmap mode, the error now says to select it again
+- Fixed shadowmask edges being filled incorrectly when baking more than one lightmap group
 - Fixed a crash when baking terrains, and terrain lightmaps not being imported
 
 # v0.16.0

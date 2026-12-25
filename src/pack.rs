@@ -1,7 +1,7 @@
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 
 use core::slice;
-use glam::{Vec2, Vec3};
+use glam::{DVec2, Vec2, Vec3};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
@@ -729,16 +729,25 @@ impl Bitmap {
         }
     }
 
+    /// Sets the pixels in [start, end)
     #[inline]
-    fn set_pixel(&mut self, x: u32, y: u32) {
-        debug_assert!(x < self.width && y < self.height);
+    fn fill_row(&mut self, start: u32, end: u32, y: u32) {
+        debug_assert!(start < end && end <= self.width && y < self.height);
 
-        if x >= self.width || y >= self.height {
+        let row = y as usize * self.row_stride;
+        let first = start as usize / 64;
+        let last = (end as usize - 1) / 64;
+        let first_mask = u64::MAX << (start % 64);
+        let last_mask = u64::MAX >> (63 - (end - 1) % 64);
+
+        if first == last {
+            self.pixels[row + first] |= first_mask & last_mask;
             return;
         }
 
-        let wi = y as usize * self.row_stride + x as usize / 64;
-        self.pixels[wi] |= 1u64 << (x % 64);
+        self.pixels[row + first] |= first_mask;
+        self.pixels[row + first + 1..row + last].fill(u64::MAX);
+        self.pixels[row + last] |= last_mask;
     }
 
     fn paint(&mut self, other: &Bitmap, ox: u32, oy: u32) {
@@ -891,87 +900,50 @@ fn rasterize_triangle_bilinear(a: Vec2, b: Vec2, c: Vec2, bm: &mut Bitmap) {
     let extent = (max_x - min_x).max(max_y - min_y).max(1.0);
     let eps = 1e-5 * extent;
 
-    let edges = [b - a, c - b, a - c];
-    let normals = [
-        Vec2 {
-            x: -edges[0].y,
-            y: edges[0].x,
-        },
-        Vec2 {
-            x: -edges[1].y,
-            y: edges[1].x,
-        },
-        Vec2 {
-            x: -edges[2].y,
-            y: edges[2].x,
-        },
-    ];
-
-    let axes = [
-        Vec2 { x: 1.0, y: 0.0 },
-        Vec2 { x: 0.0, y: 1.0 },
-        normals[0],
-        normals[1],
-        normals[2],
-    ];
+    // A pixel is covered if the 2x2 texel square around it (center +-1) overlaps the triangle.
+    // Each axis limits the centers in a row to an interval, so whole rows can be filled at once.
+    // Doubles, because floats lose pixels at the edges of large charts.
+    let (a, b, c, eps) = (a.as_dvec2(), b.as_dvec2(), c.as_dvec2(), eps as f64);
+    let mut axes = [(DVec2::ZERO, 0.0, 0.0); 4];
+    for (i, axis) in [DVec2::X, (b - a).perp(), (c - b).perp(), (a - c).perp()]
+        .into_iter()
+        .enumerate()
+    {
+        let (pa, pb, pc) = (a.dot(axis), b.dot(axis), c.dot(axis));
+        let radius = axis.x.abs() + axis.y.abs() - eps;
+        let min = pa.min(pb).min(pc) - radius;
+        let max = pa.max(pb).max(pc) + radius;
+        axes[i] = (axis, min, max);
+    }
 
     for py in tri_min_y..tri_max_y {
-        for px in tri_min_x..tri_max_x {
-            let rect_min = Vec2 {
-                x: px as f32 - 0.5,
-                y: py as f32 - 0.5,
-            };
-            let rect_max = Vec2 {
-                x: px as f32 + 1.5,
-                y: py as f32 + 1.5,
-            };
-            let rect_corners = [
-                rect_min,
-                Vec2 {
-                    x: rect_max.x,
-                    y: rect_min.y,
-                },
-                Vec2 {
-                    x: rect_min.x,
-                    y: rect_max.y,
-                },
-                rect_max,
-            ];
+        let center_y = py as f64 + 0.5;
+        if center_y <= min_y as f64 - 1.0 + eps || center_y >= max_y as f64 + 1.0 - eps {
+            continue;
+        }
 
-            let mut separated = false;
-            for axis in &axes {
-                let tri_proj = [
-                    a.x * axis.x + a.y * axis.y,
-                    b.x * axis.x + b.y * axis.y,
-                    c.x * axis.x + c.y * axis.y,
-                ];
-                let tri_min_proj = tri_proj[0].min(tri_proj[1]).min(tri_proj[2]);
-                let tri_max_proj = tri_proj[0].max(tri_proj[1]).max(tri_proj[2]);
+        let mut start = tri_min_x as f64;
+        let mut end = tri_max_x as f64;
+        for (axis, min, max) in &axes {
+            let offset = axis.y * center_y;
+            let (min, max) = (min - offset, max - offset);
 
-                let rect_proj = [
-                    rect_corners[0].x * axis.x + rect_corners[0].y * axis.y,
-                    rect_corners[1].x * axis.x + rect_corners[1].y * axis.y,
-                    rect_corners[2].x * axis.x + rect_corners[2].y * axis.y,
-                    rect_corners[3].x * axis.x + rect_corners[3].y * axis.y,
-                ];
-                let rect_min_proj = rect_proj[0]
-                    .min(rect_proj[1])
-                    .min(rect_proj[2])
-                    .min(rect_proj[3]);
-                let rect_max_proj = rect_proj[0]
-                    .max(rect_proj[1])
-                    .max(rect_proj[2])
-                    .max(rect_proj[3]);
-
-                if tri_max_proj <= rect_min_proj + eps || rect_max_proj <= tri_min_proj + eps {
-                    separated = true;
-                    break;
+            if axis.x == 0.0 {
+                if min >= 0.0 || max <= 0.0 {
+                    end = 0.0;
                 }
+                continue;
             }
 
-            if !separated {
-                bm.set_pixel(px, py);
-            }
+            let x0 = min / axis.x;
+            let x1 = max / axis.x;
+            // first pixel center past the lower end, first one not before the upper end
+            start = start.max((x0.min(x1) - 0.5).floor() + 1.0);
+            end = end.min((x0.max(x1) - 0.5).ceil());
+        }
+
+        if start < end {
+            bm.fill_row(start as u32, end as u32, py);
         }
     }
 }
@@ -1154,5 +1126,74 @@ pub unsafe extern "C" fn uvpacker_get_coverage(handle: *mut UVPacker) -> f32 {
 pub unsafe extern "C" fn uvpacker_destroy(handle: *mut UVPacker) {
     if !handle.is_null() {
         let _ = unsafe { Box::from_raw(handle) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A missing pixel lets charts overlap and leak into each other
+    #[test]
+    fn packer_triangle_covers_every_pixel() {
+        const SIZE: u32 = 40;
+
+        let mut seed = 1u32;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+
+        for i in 0..5000 {
+            let mut v = [Vec2::ZERO; 3];
+            for p in &mut v {
+                *p = 1.0 + Vec2::new(random(), random()) * (SIZE - 4) as f32;
+                // exact edges and slivers are the difficult cases
+                if i % 3 == 0 {
+                    *p = p.round();
+                }
+                if i % 5 == 0 {
+                    p.x = 7.0 + random() * 0.01;
+                }
+            }
+
+            let mut bitmap = Bitmap::new(SIZE, SIZE);
+            rasterize_triangle_bilinear(v[0], v[1], v[2], &mut bitmap);
+
+            let [a, b, c] = v.map(|p| p.as_dvec2());
+            let axes = [
+                DVec2::X,
+                DVec2::Y,
+                (b - a).perp(),
+                (c - b).perp(),
+                (a - c).perp(),
+            ];
+
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    let center = DVec2::new(x as f64 + 0.5, y as f64 + 0.5);
+
+                    // smallest overlap of the texel square and the triangle on any axis
+                    let mut overlap = f64::MAX;
+                    for axis in axes {
+                        let (pa, pb, pc) = (a.dot(axis), b.dot(axis), c.dot(axis));
+                        let p = center.dot(axis);
+                        let radius = axis.x.abs() + axis.y.abs();
+                        overlap = overlap.min(p + radius - pa.min(pb).min(pc));
+                        overlap = overlap.min(pa.max(pb).max(pc) - p + radius);
+                    }
+
+                    let covered = bitmap.get_pixel(x, y);
+                    if overlap > 0.001 {
+                        assert!(covered, "missing pixel {x} {y} of {v:?}");
+                    }
+                    if overlap < 0.0 {
+                        assert!(!covered, "extra pixel {x} {y} of {v:?}");
+                    }
+                }
+            }
+        }
     }
 }

@@ -234,22 +234,12 @@ impl ExternalHost {
             })
             .collect();
 
-        // cached memory makes the CPU copy on the consumer side a lot faster
-        let cached = vk::MemoryPropertyFlags::HOST_VISIBLE
-            | vk::MemoryPropertyFlags::HOST_COHERENT
-            | vk::MemoryPropertyFlags::HOST_CACHED;
-        let readback_memory = if vk.supports_memory_properties(cached) {
-            cached
-        } else {
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
-        };
-
         Self {
             frames,
             frame_index: 0,
             slots,
             image: Texture2D::null(),
-            readback_memory,
+            readback_memory: vk.readback_memory(),
             default_size: (width.max(1), height.max(1)),
             dirty: true,
             next_id: 0,

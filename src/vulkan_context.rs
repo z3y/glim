@@ -450,6 +450,19 @@ impl VulkanContext {
         panic!("Failed to find a suitable memory type");
     }
 
+    /// Memory for buffers that are read on the CPU. Reading memory that isn't cached is extremely slow.
+    pub fn readback_memory(&self) -> vk::MemoryPropertyFlags {
+        let coherent =
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let cached = coherent | vk::MemoryPropertyFlags::HOST_CACHED;
+
+        if self.supports_memory_properties(cached) {
+            cached
+        } else {
+            coherent
+        }
+    }
+
     /// true if any memory type has all of `properties`
     pub fn supports_memory_properties(&self, properties: vk::MemoryPropertyFlags) -> bool {
         let memory_properties = unsafe {

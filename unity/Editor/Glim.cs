@@ -145,6 +145,11 @@ namespace Glim
         /// </summary>
         public BakeContext(IntPtr app, GlimLightmapper lightmapper, Bindings.GlimConfig config)
         {
+            if (!Enum.IsDefined(typeof(LightmapMode), lightmapper.lightmapMode))
+            {
+                throw new InvalidOperationException("Lightmap Mode is set to an unknown value, select it again in the lightmapper settings.");
+            }
+
             var exporter = new SceneExporter(app);
 
             this.lightmapMode = lightmapper.lightmapMode;

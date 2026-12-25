@@ -1661,7 +1661,7 @@ fn bake_shadowmasks(app: &mut Glim, texels: &Texels, buffer: &mut Vec<Vec4>) {
         vk::BufferUsageFlags::TRANSFER_SRC
             | vk::BufferUsageFlags::TRANSFER_DST
             | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        app.vk.readback_memory(),
     );
 
     unsafe {
@@ -2450,7 +2450,7 @@ fn bake_light_probes(
         "Staging Buffer Light Probes".to_owned(),
         probes_buffer.bytes,
         vk::BufferUsageFlags::TRANSFER_DST,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        app.vk.readback_memory(),
     );
 
     let cmd = app.vk.begin_single_use_cmd();
@@ -2658,7 +2658,7 @@ fn render_lightmaps(app: &mut Glim) {
         vk::BufferUsageFlags::TRANSFER_SRC
             | vk::BufferUsageFlags::TRANSFER_DST
             | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        app.vk.readback_memory(),
     );
 
     unsafe {
