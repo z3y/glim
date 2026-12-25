@@ -2,63 +2,15 @@ use ash::vk::{self, Handle};
 use glam::{Vec2, Vec3};
 
 use crate::{
-    CoordinateSystem, LightmapGroup,
     bindings::{GlimConfig, Log},
     buffer::Buffer,
     cwbvh::Cwbvh,
     seams::{Seam, find_seams},
     vulkan_context::VulkanContext,
 };
-use core::slice;
 use std::time::Instant;
 
 pub const GEOMETRIES_VARIANTS: usize = 4;
-
-#[repr(C)]
-pub struct FfiMesh {
-    pub vertices: *const Vec3,
-    pub normals: *const Vec3,
-    pub lightmap_uvs: *const Vec2,
-    pub main_uvs: *const Vec2,
-    pub tangents: *const [f32; 4],
-    pub indices: *const u32,
-
-    pub vertices_length: u32,
-    pub indices_length: u32,
-
-    pub lightmap_group: u32,
-
-    pub backface_gi: bool,
-    pub emissive: bool,
-    pub fix_seams: bool,
-
-    pub transparent: bool,
-    pub no_shadows: bool,
-
-    pub alpha_index: i32,
-    pub alpha_wrap: bool,
-    pub cutoff: f32,
-
-    /// only used when `transparent` is set.
-    /// true: real alpha blending, shadows are partial and bounce rays pass through with probability 1 - alpha.
-    /// false: alpha test against `cutoff`.
-    pub alpha_blend: bool,
-    /// multiplied with the alpha texture (material color alpha)
-    pub alpha_intensity: f32,
-    /// [0, 1] blend only, fraction of the covered part that transmits light tinted by the albedo
-    pub transmission: f32,
-
-    /// scales the emission of this mesh, on top of the global emissive multiplier
-    pub emission_multiplier: f32,
-
-    /// smooth surface shadow ray offset (Cycles shadow terminator geometry offset 0.1), off is 0
-    pub shadow_terminator: bool,
-}
-
-// must match core.slang
-const ALPHA_TEXTURE_NONE: u32 = 0xFFFF;
-const ALPHA_WRAP_BIT: u32 = 1 << 16;
-const ALPHA_BLEND_BIT: u32 = 1 << 17;
 
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy)]
@@ -78,6 +30,27 @@ impl Vertex {
     pub const EMISSIVE_BIT: u8 = 1 << 1;
     pub const FIX_SEAMS_BIT: u8 = 1 << 2;
     pub const SHADOW_TERMINATOR_BIT: u8 = 1 << 3;
+
+    pub fn new(
+        position: Vec3,
+        normal: Vec3,
+        uv: Vec2,
+        group: u32,
+        resolution: u32,
+        flags: u8,
+    ) -> Self {
+        let mut vertex = Self {
+            position,
+            lightmap_group: group as u8,
+            resolution: 0,
+            flags,
+            pad: 0,
+            normal_octahedron: encode_normal_octahedron(normal),
+            uv,
+        };
+        vertex.set_resolution(resolution);
+        vertex
+    }
 
     #[inline]
     pub fn decode_normal(&self) -> Vec3 {
@@ -245,144 +218,6 @@ fn compute_chart_ids(vertices: &[Vertex], indices: &[u32], vertex_base: u32) -> 
 }
 
 impl Mesh {
-    pub fn append_ffi_mesh(
-        &mut self,
-        mesh: FfiMesh,
-        system: CoordinateSystem,
-        groups: &[LightmapGroup],
-        fix_seams: bool,
-        emissive: bool,
-    ) {
-        let vertex_count = mesh.vertices_length as usize;
-        let index_count = mesh.indices_length as usize;
-
-        let indices = unsafe { slice::from_raw_parts(mesh.indices, index_count) };
-        let positions = unsafe { slice::from_raw_parts(mesh.vertices, vertex_count) };
-        let normals = unsafe { slice::from_raw_parts(mesh.normals, vertex_count) };
-        let lightmap_uvs = unsafe { slice::from_raw_parts(mesh.lightmap_uvs, vertex_count) };
-        let main_uvs = unsafe { slice::from_raw_parts(mesh.main_uvs, vertex_count) };
-        let tangents = unsafe { slice::from_raw_parts(mesh.tangents, vertex_count) };
-
-        let unity = system == CoordinateSystem::Unity;
-
-        let resolution = groups[mesh.lightmap_group as usize].settings.width;
-
-        let offset = self.vertices.len() as u32;
-
-        let lightmap_group = mesh.lightmap_group as u8;
-        let backface_gi = mesh.backface_gi;
-        let shadow_terminator = mesh.shadow_terminator;
-
-        self.vertices.reserve(vertex_count);
-        self.tangents.reserve(vertex_count);
-        self.original_normals.reserve(vertex_count);
-
-        for i in 0..vertex_count {
-            let mut normal = normals[i];
-            system.transform(&mut normal);
-
-            let mut flags: u8 = 0;
-            if backface_gi {
-                flags |= Vertex::BACKFACE_GI_BIT;
-            }
-            if emissive {
-                flags |= Vertex::EMISSIVE_BIT;
-            }
-            if fix_seams {
-                flags |= Vertex::FIX_SEAMS_BIT;
-            }
-            if shadow_terminator {
-                flags |= Vertex::SHADOW_TERMINATOR_BIT;
-            }
-
-            let mut uv = lightmap_uvs[i];
-            if unity {
-                uv.y = 1.0 - uv.y;
-            }
-
-            let mut vertex = Vertex {
-                position: positions[i],
-                lightmap_group,
-                resolution: 0,
-                flags,
-                pad: 0,
-                normal_octahedron: encode_normal_octahedron(normal),
-                uv: uv,
-            };
-            vertex.set_resolution(resolution);
-            system.transform(&mut vertex.position);
-
-            self.vertices.push(vertex);
-
-            self.tangents.push(tangents[i]);
-            self.original_normals.push(normals[i]);
-        }
-
-        self.main_uvs.reserve(index_count);
-
-        let alpha_id: u32 = if mesh.alpha_index < 0 {
-            ALPHA_TEXTURE_NONE
-        } else {
-            (mesh.alpha_index as u32) & 0xFFFF
-        };
-        let wrap_bit: u32 = if mesh.alpha_wrap { ALPHA_WRAP_BIT } else { 0 };
-        let blend_bit: u32 = if mesh.alpha_blend { ALPHA_BLEND_BIT } else { 0 };
-        let packed = f32::from_bits(alpha_id | wrap_bit | blend_bit);
-        let cutoff = mesh.cutoff;
-        let alpha_intensity = if mesh.alpha_intensity.is_finite() {
-            mesh.alpha_intensity.max(0.0)
-        } else {
-            1.0
-        };
-        let transmission = if mesh.alpha_blend && mesh.transmission.is_finite() {
-            mesh.transmission.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-
-        let emission_multiplier = if mesh.emission_multiplier.is_finite() {
-            mesh.emission_multiplier.max(0.0)
-        } else {
-            1.0
-        };
-
-        // per triangle data in the free zw of the 3 entries
-        // see TriangleAlpha in core.slang and Surface::Get in mesh.slang
-        let alpha_data = [
-            [packed, cutoff],
-            [alpha_intensity, transmission],
-            [emission_multiplier, 0.0],
-        ];
-
-        match system {
-            CoordinateSystem::Default => {
-                for triangle in indices.chunks(3) {
-                    for (corner, &idx) in triangle.iter().enumerate() {
-                        let uv = main_uvs[idx as usize];
-                        let [z, w] = alpha_data[corner];
-                        self.main_uvs.push([uv.x, uv.y, z, w]);
-                    }
-                }
-                self.indices.extend(indices.iter().map(|i| i + offset));
-            }
-            CoordinateSystem::Unity => {
-                self.indices.reserve(indices.len());
-
-                for triangle in indices.chunks(3) {
-                    for (corner, &k) in [0usize, 2, 1].iter().enumerate() {
-                        let idx = triangle[k];
-                        let uv = main_uvs[idx as usize];
-                        let [z, w] = alpha_data[corner];
-                        self.main_uvs.push([uv.x, uv.y, z, w]);
-                        self.indices.push(idx + offset);
-                    }
-                }
-            }
-        }
-
-        assert!(self.main_uvs.len() == self.indices.len());
-    }
-
     /// per triangle emission multiplier, stored in the main uvs
     #[inline]
     pub fn emission_multiplier(&self, triangle: usize) -> f32 {

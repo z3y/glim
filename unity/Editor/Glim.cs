@@ -21,17 +21,13 @@ namespace Glim
         public Bindings.LightmapSettings settings;
         public GlimLightmapGroup groupAsset;
 
-        public string diffuseGuid;
-        public string directionalGuid;
-        public string shadowmaskGuid;
+        public string diffuseGuid = GUID.Generate().ToString();
+        public string directionalGuid = GUID.Generate().ToString();
+        public string shadowmaskGuid = GUID.Generate().ToString();
 
         public BakeContextGroup(GlimLightmapGroup group, IList<Renderer> renderers)
         {
             groupAsset = group;
-
-            diffuseGuid = GUID.Generate().ToString();
-            directionalGuid = GUID.Generate().ToString();
-            shadowmaskGuid = GUID.Generate().ToString();
 
             settings = new Bindings.LightmapSettings(group);
 
@@ -101,20 +97,11 @@ namespace Glim
         public uint height;
     }
 
-    public struct AlphaPixelsData
-    {
-        public byte[] pixels;
-        public uint width;
-        public uint height;
-    }
-
     public class BakeContext
     {
         public List<Bindings.Light> bakeLights = new();
         public List<Light> unityLights = new();
         public List<CookiePixelsData> cookies = new();
-        public List<AlphaPixelsData> alphas = new();
-        public List<Glim.MeshData> sceneMesh = new();
         public List<BakeContextGroup> groups = new();
 
         public List<Vector4> probePositions = new();
@@ -153,8 +140,13 @@ namespace Glim
             return depth;
         }
 
-        public BakeContext(GlimLightmapper lightmapper, Bindings.GlimConfig config)
+        /// <summary>
+        /// Meshes and alpha textures are added to the app while collecting the scene, everything else in Bake.Start
+        /// </summary>
+        public BakeContext(IntPtr app, GlimLightmapper lightmapper, Bindings.GlimConfig config)
         {
+            var exporter = new SceneExporter(app);
+
             this.lightmapMode = lightmapper.lightmapMode;
             this.reflectionProbesSuperSampling = lightmapper.reflectionProbesSuperSampling;
             this.reflectionProbesSpecular = lightmapper.reflectionProbesSpecular;
@@ -767,7 +759,7 @@ namespace Glim
                 }
 
                 groups.Add(new BakeContextGroup(lightmapGroup, rendererArray));
-                sceneMesh.AddRange(Glim.ExtractMeshData(rendererArray, groupIndex));
+                exporter.AddRenderers(rendererArray, groupIndex);
                 groupIndex++;
             }
 
@@ -782,8 +774,6 @@ namespace Glim
                 if (data == null) continue;
 
                 Vector4 scaleOffset = new(1, 1, 0, 0);
-
-                bool hasHoles = data.holesTexture != null;
 
                 terrain.lightmapScaleOffset = scaleOffset;
                 EditorUtility.SetDirty(terrain);
@@ -807,23 +797,7 @@ namespace Glim
 
                 groups.Add(new BakeContextGroup(terrainGroup, terrain));
 
-                var meshData = new Glim.MeshData
-                {
-                    vertices = mesh.vertices,
-                    normals = mesh.normals,
-                    lightmapUVs = mesh.uv,
-                    mainUVs = mesh.uv,
-                    indices = mesh.triangles,
-                    groupIndex = groupIndex,
-                    backfaceGI = false,
-                    transparent = hasHoles,
-                    emissive = false,
-                    fixSeams = false,
-                    alphaTexture = data.holesTexture,
-                    alphaWrap = false,
-                    cutoff = 0.5f,
-                };
-                sceneMesh.Add(meshData);
+                exporter.AddTerrain(mesh, data.holesTexture, groupIndex);
                 GameObject.DestroyImmediate(mesh);
 
                 if (!config.is_preview)
@@ -855,35 +829,6 @@ namespace Glim
 
                 groupIndex++;
             }
-
-            List<Texture> alphaTextures = new();
-            var alphaLookup = new Dictionary<Texture, int>();
-            foreach (var mesh in sceneMesh)
-            {
-                if (!mesh.alphaTexture)
-                {
-                    mesh.alphaTextureIndex = -1;
-                    continue;
-                }
-
-                if (!alphaLookup.TryGetValue(mesh.alphaTexture, out int index))
-                {
-                    index = alphaTextures.Count;
-                    alphaLookup[mesh.alphaTexture] = index;
-                    alphaTextures.Add(mesh.alphaTexture);
-
-                    alphas.Add(new AlphaPixelsData
-                    {
-                        pixels = GetAlphaPixels(mesh.alphaTexture),
-                        width = (uint)mesh.alphaTexture.width,
-                        height = (uint)mesh.alphaTexture.height,
-                    });
-                }
-
-                mesh.alphaTextureIndex = index;
-                mesh.alphaTexture = null; // drop the reference, only the index is needed from here on
-            }
-
 
             if (groupIndex <= 0)
             {
@@ -918,8 +863,6 @@ namespace Glim
                 lda.Dispose();
             }
 
-            // Debug.Log($"Vertices: {sceneMesh.Sum(x => x.vertices.Length)}");
-            // Debug.Log($"Indices: {sceneMesh.Sum(x => x.triangles.Length)}");
             // Debug.Log($"Lights: {sceneLights.Count}");
             // Debug.Log($"LightProbes: {this.probePositions.Count}");
         }
@@ -1143,324 +1086,6 @@ namespace Glim
 
 
             return true;
-        }
-
-        public class MeshData
-        {
-            public Vector3[] vertices;
-            public Vector3[] normals;
-            public Vector2[] lightmapUVs;
-            public Vector2[] mainUVs;
-            public Vector4[] tangents;
-            public int[] indices;
-            public uint groupIndex;
-            public bool backfaceGI;
-            public bool transparent;
-            public bool emissive;
-            public bool fixSeams;
-            public bool noShadows;
-
-            public Texture alphaTexture;
-            public int alphaTextureIndex = -1;
-            public bool alphaWrap;
-            public float cutoff;
-            // only with transparent, alpha blended (partial shadows) instead of alpha tested against the cutoff
-            public bool alphaBlend;
-            public float alphaIntensity = 1.0f;
-            // only with alphaBlend, from GlimRendererSettings
-            public float transmission;
-            public float emissionMultiplier = 1.0f;
-            // from GlimRendererSettings
-            public bool shadowTerminator = true;
-        }
-
-        public static List<MeshData> ExtractMeshData(Renderer[] renderers, uint groupIndex)
-        {
-            var datas = new List<MeshData>();
-
-            var vertices = new List<Vector3>();
-            var normals = new List<Vector3>();
-            var lightmapUVs = new List<Vector2>();
-            var mainUVs = new List<Vector2>();
-            var tangents = new List<Vector4>();
-            var indices = new List<int>();
-
-            var localVertices = new List<Vector3>();
-            var localNormals = new List<Vector3>();
-            var localLightmapUvs = new List<Vector2>();
-            var localMainUvs = new List<Vector2>();
-            var localTangents = new List<Vector4>();
-            var localIndices = new List<int>();
-            var remap = new Dictionary<int, int>();
-
-            for (int rendererIndex = 0; rendererIndex < renderers.Length; rendererIndex++)
-            {
-                var mr = renderers[rendererIndex] as MeshRenderer;
-                if (!mr)
-                {
-                    continue;
-                }
-
-                var filter = mr.GetComponent<MeshFilter>();
-                if (!filter)
-                {
-                    continue;
-                }
-
-                var transform = mr.transform;
-
-                var rendererSettings = mr.GetComponent<GlimRendererSettings>();
-                float transmission = rendererSettings ? Mathf.Clamp01(rendererSettings.transmission) : 0.0f;
-                float emissionMultiplier = rendererSettings ? Mathf.Max(0.0f, rendererSettings.emissionMultiplier) : 1.0f;
-                var doubleSidedGI = rendererSettings ? rendererSettings.doubleSidedGI : GlimDoubleSidedGI.Material;
-                bool shadowTerminator = rendererSettings ? rendererSettings.shadowTerminatorFix : true;
-
-                Mesh mesh = filter.sharedMesh;
-                if (!mesh)
-                {
-                    continue;
-                }
-
-                bool hasTangents = mesh.HasVertexAttribute(VertexAttribute.Tangent);
-                bool hasUV0 = mesh.HasVertexAttribute(VertexAttribute.TexCoord0);
-                bool hasUV1 = mesh.HasVertexAttribute(VertexAttribute.TexCoord1);
-
-                mesh.GetVertices(vertices);
-                mesh.GetNormals(normals);
-
-                // meshes at this stage should have either UV0 or UV1
-                if (hasUV1)
-                {
-                    mesh.GetUVs(1, lightmapUVs);
-                }
-                else
-                {
-                    mesh.GetUVs(0, lightmapUVs);
-                }
-
-                if (hasUV0)
-                {
-                    mesh.GetUVs(0, mainUVs);
-                }
-                else
-                {
-                    mesh.GetUVs(1, mainUVs);
-                }
-
-
-                if (hasTangents)
-                {
-                    mesh.GetTangents(tangents);
-                }
-
-
-                var enlightenVertexStream = mr.enlightenVertexStream;
-                var additionalVertexStreams = mr.additionalVertexStreams;
-                if (enlightenVertexStream)
-                {
-                    if (enlightenVertexStream.HasVertexAttribute(VertexAttribute.TexCoord1))
-                    {
-                        enlightenVertexStream.GetUVs(1, lightmapUVs);
-                    }
-                }
-                else if (additionalVertexStreams)
-                {
-                    if (additionalVertexStreams.HasVertexAttribute(VertexAttribute.TexCoord1))
-                    {
-                        additionalVertexStreams.GetUVs(1, lightmapUVs);
-                    }
-                }
-
-                int subMeshCount = mesh.subMeshCount;
-                var materials = mr.sharedMaterials;
-
-                bool fixSeams = mr.stitchLightmapSeams;
-
-                for (int i = 0; i < vertices.Count; i++)
-                {
-                    vertices[i] = transform.TransformPoint(vertices[i]);
-                }
-
-                Matrix4x4 normalMatrix = transform.localToWorldMatrix.inverse.transpose;
-                for (int normalIndex = 0; normalIndex < normals.Count; normalIndex++)
-                {
-                    normals[normalIndex] = normalMatrix.MultiplyVector(normals[normalIndex]).normalized;
-                }
-
-                bool isNegativeScale = transform.localToWorldMatrix.determinant < 0.0f;
-
-
-                Vector4 scaleOffset = mr.lightmapScaleOffset;
-                Vector2 scale = new(scaleOffset.x, scaleOffset.y);
-                Vector2 offset = new(scaleOffset.z, scaleOffset.w);
-                for (int uvIndex = 0; uvIndex < lightmapUVs.Count; uvIndex++)
-                {
-                    lightmapUVs[uvIndex] = lightmapUVs[uvIndex] * scale + offset;
-                }
-
-                for (int submeshIndex = 0; submeshIndex < materials.Length; submeshIndex++)
-                {
-                    if (submeshIndex >= subMeshCount)
-                    {
-                        break;
-                    }
-
-                    Material material = materials[submeshIndex];
-                    if (material == null)
-                    {
-                        continue;
-                    }
-
-                    var topology = mesh.GetTopology(submeshIndex);
-                    if (topology != MeshTopology.Triangles)
-                    {
-                        Debug.LogError($"GameObject {mr.name} Mesh {mesh.name} topology != MeshTopology.Triangles", mr.gameObject);
-                        continue;
-                        // todo Quads
-                    }
-
-                    bool backfaceGI = doubleSidedGI switch
-                    {
-                        GlimDoubleSidedGI.On => true,
-                        GlimDoubleSidedGI.Off => false,
-                        _ => material.doubleSidedGI,
-                    };
-                    bool transparent = MetaTexture.IsMaterialTransparent(material);
-                    bool emissive = MetaTexture.IsMaterialEmissive(material);
-
-                    mesh.GetIndices(indices, submeshIndex);
-
-                    if (isNegativeScale)
-                    {
-                        for (int j = 0; j < indices.Count; j += 3)
-                        {
-                            (indices[j + 1], indices[j]) = (indices[j], indices[j + 1]);
-                        }
-                    }
-
-                    remap.Clear();
-                    localVertices.Clear();
-                    localNormals.Clear();
-                    localLightmapUvs.Clear();
-                    localMainUvs.Clear();
-                    localIndices.Clear();
-                    localTangents.Clear();
-                    localIndices.Capacity = indices.Count;
-
-                    for (int j = 0; j < indices.Count; j++)
-                    {
-                        int globalIndex = indices[j];
-
-                        if (!remap.TryGetValue(globalIndex, out int localIndex))
-                        {
-                            localIndex = localVertices.Count;
-                            remap[globalIndex] = localIndex;
-
-                            localVertices.Add(vertices[globalIndex]);
-                            localNormals.Add(normals[globalIndex]);
-                            localLightmapUvs.Add(lightmapUVs[globalIndex]);
-                            localMainUvs.Add(mainUVs[globalIndex]);
-
-                            if (hasTangents)
-                            {
-                                localTangents.Add(tangents[globalIndex]);
-                            }
-                            else
-                            {
-                                localTangents.Add(Vector4.zero);
-                            }
-                        }
-
-                        localIndices.Add(localIndex);
-                    }
-
-                    var det = transform.localToWorldMatrix.determinant;
-                    if (hasTangents)
-                    {
-                        for (int ti = 0; ti < localTangents.Count; ti++)
-                        {
-                            Vector3 tangentWS = transform.TransformDirection(
-                                new Vector3(localTangents[ti].x, localTangents[ti].y, localTangents[ti].z)
-                            ).normalized;
-
-                            localTangents[ti] = new Vector4(
-                                tangentWS.x,
-                                tangentWS.y,
-                                tangentWS.z,
-                                localTangents[ti].w * det
-                            );
-                        }
-                    }
-
-                    if (localMainUvs.Count != localLightmapUvs.Count)
-                    {
-                        throw new Exception($"uv0 Count != uv1 Count on mesh {mesh.name} GameObject {mr.name}");
-                    }
-                    Texture2D alphaTexture = null;
-                    bool alphaWrap = false;
-                    float cutoff = 0.5f;
-                    bool alphaBlend = false;
-                    float alphaIntensity = 1.0f;
-                    if (transparent)
-                    {
-                        alphaTexture = MetaTexture.GetMaterialAlpha(material);
-                        alphaBlend = MetaTexture.IsMaterialAlphaBlended(material);
-                        cutoff = MetaTexture.GetMaterialCutoff(material);
-                        // the shader multiplies the alpha texture with this, for both blend and cutout
-                        alphaIntensity = MetaTexture.GetMaterialColorAlpha(material);
-                    }
-
-                    if (alphaTexture != null)
-                    {
-                        Vector2 tiling;
-                        Vector2 tilingOffset;
-                        MetaTexture.GetMaterialAlbedoScaleOffset(material, out tiling, out tilingOffset);
-                        for (int j = 0; j < localMainUvs.Count; j++)
-                        {
-                            localMainUvs[j] = localMainUvs[j] * tiling + tilingOffset;
-                        }
-
-                        alphaWrap = alphaTexture.wrapMode != TextureWrapMode.Clamp; // other modes can be supported too if needed
-                    }
-
-                    if (localVertices.Count != localNormals.Count ||
-                        localVertices.Count != localLightmapUvs.Count ||
-                        localVertices.Count != localMainUvs.Count ||
-                        localIndices.Count % 3 != 0)
-                    {
-                        Debug.LogError($"GameObject {mr.name} with Mesh {mesh.name} has an invalid mesh.", mr.gameObject);
-                        continue;
-                    }
-                    // todo tangents for terrain
-                    var data = new MeshData
-                    {
-                        vertices = localVertices.ToArray(),
-                        normals = localNormals.ToArray(),
-                        lightmapUVs = localLightmapUvs.ToArray(),
-                        mainUVs = localMainUvs.ToArray(),
-                        indices = localIndices.ToArray(),
-                        tangents = localTangents.ToArray(),
-                        groupIndex = groupIndex,
-                        backfaceGI = backfaceGI,
-                        transparent = transparent,
-                        emissive = emissive,
-                        fixSeams = fixSeams,
-                        noShadows = mr.shadowCastingMode == ShadowCastingMode.Off,
-                        alphaTexture = alphaTexture,
-                        alphaWrap = alphaWrap,
-                        cutoff = cutoff,
-                        alphaBlend = alphaBlend,
-                        alphaIntensity = alphaIntensity,
-                        transmission = alphaBlend ? transmission : 0.0f,
-                        emissionMultiplier = emissionMultiplier,
-                        shadowTerminator = shadowTerminator,
-                    };
-
-                    datas.Add(data);
-                }
-            }
-
-            return datas;
         }
     }
 }

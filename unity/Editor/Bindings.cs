@@ -178,7 +178,10 @@ namespace Glim
         public static extern void app_destroy(IntPtr app);
 
         [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
-        public static extern void app_add_mesh(IntPtr app, Mesh mesh);
+        public static extern uint app_add_mesh(IntPtr app, Mesh mesh);
+
+        [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
+        public static extern void app_add_instance(IntPtr app, Instance instance, [In] InstanceMaterial[] materials, uint materials_count);
 
         [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
         public static extern void app_add_probe(IntPtr app, Vector3 position, float radius);
@@ -355,38 +358,79 @@ namespace Glim
         [DllImport(DLL_NAME, CallingConvention = CallingConvention.Cdecl)]
         public static extern void app_preview_get_stats(out PreviewStats stats);
 
+        // meshes and instances, matches src/scene.rs
+
+        public const uint INVALID_MESH = uint.MaxValue;
+
+        /// <summary>
+        /// Pointers of missing attributes are null, at least one uv channel is required
+        /// </summary>
         [StructLayout(LayoutKind.Sequential)]
         public unsafe struct Mesh
         {
-            public Vector3* vertices;
+            public Vector3* positions;
             public Vector3* normals;
-            public Vector2* lightmapUVs;
-            public Vector2* mainUVs;
             public Vector4* tangents;
+            public Vector2* uv0;
+            public Vector2* uv1;
             public uint* indices;
 
-            public uint vertices_length;
-            public uint indices_length;
+            public uint vertex_count;
+            public uint index_count;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public unsafe struct Instance
+        {
+            public uint mesh;
             public uint lightmap_group;
 
-            [MarshalAs(UnmanagedType.I1)] public bool backface_gi;
-            [MarshalAs(UnmanagedType.I1)] public bool emissive;
-            [MarshalAs(UnmanagedType.I1)] public bool fix_seams;
+            public Vector3 position_x;
+            public Vector3 position_y;
+            public Vector3 position_z;
+            public Vector3 translation;
 
-            [MarshalAs(UnmanagedType.I1)] public bool transparent;
-            [MarshalAs(UnmanagedType.I1)] public bool no_shadows;
+            public Vector3 normal_x;
+            public Vector3 normal_y;
+            public Vector3 normal_z;
 
-            public int alpha_index;
-            [MarshalAs(UnmanagedType.I1)] public bool alpha_wrap;
-            public float cutoff;
+            public Vector3 tangent_x;
+            public Vector3 tangent_y;
+            public Vector3 tangent_z;
 
-            [MarshalAs(UnmanagedType.I1)] public bool alpha_blend;
-            public float alpha_intensity;
-            public float transmission;
+            /// <summary>
+            /// Replaces the lightmap uvs of the mesh if it's not null
+            /// </summary>
+            public Vector2* lightmap_uvs;
+            public Vector2 lightmap_scale;
+            public Vector2 lightmap_offset;
 
             public float emission_multiplier;
 
+            [MarshalAs(UnmanagedType.I1)] public bool fix_seams;
+            [MarshalAs(UnmanagedType.I1)] public bool no_shadows;
             [MarshalAs(UnmanagedType.I1)] public bool shadow_terminator;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct InstanceMaterial
+        {
+            public uint index_start;
+            public uint index_count;
+
+            public Vector2 main_uv_scale;
+            public Vector2 main_uv_offset;
+
+            public int alpha_index;
+            public float cutoff;
+            public float alpha_intensity;
+            public float transmission;
+
+            [MarshalAs(UnmanagedType.I1)] public bool backface_gi;
+            [MarshalAs(UnmanagedType.I1)] public bool emissive;
+            [MarshalAs(UnmanagedType.I1)] public bool transparent;
+            [MarshalAs(UnmanagedType.I1)] public bool alpha_wrap;
+            [MarshalAs(UnmanagedType.I1)] public bool alpha_blend;
         }
 
         public enum LightType : byte

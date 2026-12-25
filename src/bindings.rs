@@ -16,7 +16,6 @@ use crate::{
     Glim, LightmapGroup, PreviewBackend,
     job::panic_message,
     lights::Light,
-    mesh::{FfiMesh, Mesh},
     sh::SHProbeL2,
     skybox::Skybox,
 };
@@ -216,7 +215,7 @@ pub enum LightFalloffType {
     UnityBuiltIn = 1,
 }
 
-fn setup_failed(app: &mut Glim, err: Box<dyn Any + Send>) {
+pub fn setup_failed(app: &mut Glim, err: Box<dyn Any + Send>) {
     Log::error(&panic_message(err));
     app.setup_failed = true;
 }
@@ -273,48 +272,6 @@ fn app_new_with_backend(
             Log::error(&panic_message(err));
             null_mut()
         }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn app_add_mesh(app: *mut Glim, mesh: FfiMesh) {
-    if app.is_null() {
-        return;
-    }
-
-    let app = unsafe { &mut *app };
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        let mut index = 0;
-        if mesh.transparent {
-            index += 1;
-        }
-        if mesh.no_shadows {
-            index += 2;
-        }
-
-        let target_mesh = &mut app.meshes[index];
-
-        // a zero multiplier removes the mesh from the light tree and emission lookups entirely
-        let emissive = mesh.emissive && mesh.emission_multiplier > 0.0;
-
-        let mut fix_seams = mesh.fix_seams;
-
-        if app.config.is_preview {
-            fix_seams = false;
-        }
-
-        Mesh::append_ffi_mesh(
-            target_mesh,
-            mesh,
-            app.config.coordinate_system,
-            &app.groups,
-            fix_seams,
-            emissive,
-        );
-    }));
-
-    if let Err(err) = result {
-        setup_failed(app, err);
     }
 }
 

@@ -904,7 +904,7 @@ namespace Glim
                     throw new Exception("Glim: could not start the bake, failed to create the Vulkan device");
                 }
 
-                var ctx = new BakeContext(baker, config);
+                var ctx = new BakeContext(app, baker, config);
 
 #if VRC_LIGHT_VOLUMES
                 AddLightProbeVolumes(baker, ctx);
@@ -994,54 +994,6 @@ namespace Glim
                 group.ClearPixels();
             }
 
-            for (int i = 0; i < ctx.sceneMesh.Count; i++)
-            {
-                var data = ctx.sceneMesh[i];
-
-                Debug.Assert(data.lightmapUVs.Length == data.mainUVs.Length);
-
-                unsafe
-                {
-                    fixed (Vector3* vPtr = data.vertices)
-                    fixed (Vector3* nPtr = data.normals)
-                    fixed (Vector2* lmuvPtr = data.lightmapUVs)
-                    fixed (Vector2* mainuvPtr = data.mainUVs)
-                    fixed (Vector4* tangentsPtr = data.tangents)
-                    fixed (int* iPtr = data.indices)
-                    {
-                        var exportedMesh = new Bindings.Mesh
-                        {
-                            vertices = vPtr,
-                            normals = nPtr,
-                            lightmapUVs = lmuvPtr,
-                            mainUVs = mainuvPtr,
-                            tangents = tangentsPtr,
-                            indices = (uint*)iPtr,
-                            vertices_length = (uint)data.vertices.Length,
-                            indices_length = (uint)data.indices.Length,
-                            lightmap_group = data.groupIndex,
-                            backface_gi = data.backfaceGI,
-                            emissive = data.emissive,
-                            fix_seams = data.fixSeams,
-                            transparent = data.transparent,
-                            no_shadows = data.noShadows,
-                            alpha_index = data.alphaTextureIndex,
-                            cutoff = data.cutoff,
-                            alpha_wrap = data.alphaWrap,
-                            alpha_blend = data.alphaBlend,
-                            alpha_intensity = data.alphaIntensity,
-                            transmission = data.alphaBlend ? data.transmission : 0.0f,
-                            emission_multiplier = data.emissionMultiplier,
-                            shadow_terminator = data.shadowTerminator,
-                        };
-
-                        Bindings.app_add_mesh(app, exportedMesh);
-                    }
-                }
-            }
-            // free
-            ctx.sceneMesh = new();
-
             foreach (var light in ctx.bakeLights)
             {
                 Bindings.app_add_light(app, light);
@@ -1061,21 +1013,6 @@ namespace Glim
 
                 cookie.pixels = new Color32[0];
                 ctx.cookies[i] = cookie;
-            }
-
-            for (int i = 0; i < ctx.alphas.Count; i++)
-            {
-                var a = ctx.alphas[i];
-
-                unsafe
-                {
-                    fixed (byte* pixels = a.pixels)
-                    {
-                        Bindings.app_add_alpha_texture(app, pixels, (uint)a.pixels.Length, a.width, a.height);
-                    }
-                }
-                a.pixels = new byte[0];
-                ctx.alphas[i] = a;
             }
 
             foreach (var position in ctx.probePositions)

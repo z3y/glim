@@ -22,6 +22,7 @@ use crate::raster::{
     encode_directional, luminance, rasterize_texels, render_normals,
 };
 use crate::seams::{Seam, fix_seams};
+use crate::scene::{Scene, build_meshes};
 use crate::sh::SHProbeL2;
 use glam::{Vec2, Vec3, Vec4};
 
@@ -61,6 +62,7 @@ mod pack;
 mod preview;
 mod preview_external;
 mod raster;
+mod scene;
 mod seams;
 mod sh;
 mod shader;
@@ -93,6 +95,8 @@ pub struct Glim {
     pub vk: VulkanContext,
     pub preview_host: Option<Box<dyn PreviewHost>>,
 
+    /// source of `meshes`, empty after they are built
+    pub scene: Scene,
     pub meshes: [Mesh; GEOMETRIES_VARIANTS],
 
     pub cpu_lights: Vec<Light>,
@@ -350,6 +354,11 @@ fn update_visibility_from_camera(app: &mut Glim, cmd: vk::CommandBuffer) {
 
 // main render function
 fn initialize_render(app: &mut Glim) {
+    build_meshes(app);
+    if app.job.is_cancelled() {
+        return;
+    }
+
     for mesh in &app.meshes {
         let message = format!(
             "Geometries Group Transparent: {}, Cast Shadows: {}, Vertices: {} Triangles: {}",
@@ -1291,6 +1300,7 @@ impl Glim {
 
         Self {
             vk,
+            scene: Scene::default(),
             meshes,
             preview_host,
             job: Arc::new(JobShared::new(config.coordinate_system)),

@@ -9,8 +9,8 @@ mod tests {
 
     use crate::job::*;
     use crate::lights::LightType;
-    use crate::mesh::FfiMesh;
     use crate::pack::UVPacker;
+    use crate::scene::*;
     use crate::texture2d::encode_r11g11b10;
     use crate::*;
     use glam::{Vec2, Vec3};
@@ -546,34 +546,157 @@ mod tests {
                 assert!(normals.len() == vertices.len());
 
                 let mesh = FfiMesh {
-                    vertices: vertices.as_ptr(),
+                    positions: vertices.as_ptr(),
                     normals: normals.as_ptr(),
-                    lightmap_uvs: uvs.as_ptr(),
-                    main_uvs: uvs.as_ptr(),
                     tangents: tangents.as_ptr(),
+                    uv0: uvs.as_ptr(),
+                    uv1: std::ptr::null(),
                     indices: indices.as_ptr(),
-                    vertices_length: vertices.len() as u32,
-                    indices_length: indices.len() as u32,
-                    lightmap_group: group,
-                    backface_gi,
-                    emissive: true,
-                    fix_seams: true,
-                    transparent,
-                    no_shadows,
-                    alpha_index: -1,
-                    alpha_wrap: true,
-                    cutoff: 0.5,
-                    alpha_blend: transparent,
-                    alpha_intensity: 1.0,
-                    transmission: 0.0,
-                    emission_multiplier: 0.0,
-                    shadow_terminator: true,
+                    vertex_count: vertices.len() as u32,
+                    index_count: indices.len() as u32,
                 };
-                app_add_mesh(app, mesh);
+                let mesh = app_add_mesh(app, mesh);
+                assert_ne!(mesh, INVALID_MESH);
+
+                let (instance, mut material) = make_instance(mesh, indices.len() as u32);
+                let instance = FfiInstance {
+                    lightmap_group: group,
+                    no_shadows,
+                    ..instance
+                };
+                material.backface_gi = backface_gi;
+                material.transparent = transparent;
+                material.alpha_blend = transparent;
+                app_add_instance(app, instance, &material, 1);
             }
         }
 
         Ok(())
+    }
+
+    fn make_instance(mesh: u32, index_count: u32) -> (FfiInstance, InstanceMaterial) {
+        let identity = [Vec3::X, Vec3::Y, Vec3::Z];
+        let instance = FfiInstance {
+            mesh,
+            lightmap_group: 0,
+            position_matrix: [Vec3::X, Vec3::Y, Vec3::Z, Vec3::ZERO],
+            normal_matrix: identity,
+            tangent_matrix: identity,
+            lightmap_uvs: std::ptr::null(),
+            lightmap_scale: Vec2::ONE,
+            lightmap_offset: Vec2::ZERO,
+            emission_multiplier: 0.0,
+            fix_seams: true,
+            no_shadows: false,
+            shadow_terminator: true,
+        };
+        let material = InstanceMaterial {
+            index_start: 0,
+            index_count,
+            main_uv_scale: Vec2::ONE,
+            main_uv_offset: Vec2::ZERO,
+            alpha_index: -1,
+            cutoff: 0.5,
+            alpha_intensity: 1.0,
+            transmission: 0.0,
+            backface_gi: false,
+            emissive: true,
+            transparent: false,
+            alpha_wrap: true,
+            alpha_blend: false,
+        };
+        (instance, material)
+    }
+
+    #[test]
+    fn test_instances() {
+        let mut config = make_bake_config();
+        config.coordinate_system = CoordinateSystem::Unity;
+        let app = app_new(config, FfiString::new("temp"));
+
+        let pixels = [0u8; 16 * 16 * 4];
+        app_add_lightmap_group(
+            app,
+            LightmapSettings {
+                width: 16,
+                height: 16,
+                denoise: false,
+                dilate: false,
+                fix_seams: false,
+                discard: false,
+            },
+            pixels.as_ptr(),
+            pixels.len() as u32,
+            pixels.as_ptr(),
+            pixels.len() as u32,
+            FfiString::new("0"),
+            FfiString::new("1"),
+            FfiString::new("2"),
+        );
+
+        // quad with a submesh for each triangle and no tangents
+        let positions = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)];
+        let normals = [Vec3::Z; 4];
+        let uvs = [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE];
+        let mut indices = [0, 1, 2, 1, 3, 2];
+        let mut mesh = || FfiMesh {
+            positions: positions.as_ptr(),
+            normals: normals.as_ptr(),
+            tangents: std::ptr::null(),
+            uv0: uvs.as_ptr(),
+            uv1: std::ptr::null(),
+            indices: indices.as_mut_ptr(),
+            vertex_count: 4,
+            index_count: 6,
+        };
+        let id = app_add_mesh(app, mesh());
+        assert_eq!(id, 0);
+
+        let (mut instance, material) = make_instance(id, 3);
+        let mut materials = [material, material];
+        materials[1].index_start = 3;
+        materials[1].main_uv_scale = Vec2::splat(2.0);
+        app_add_instance(app, instance, materials.as_ptr(), 2);
+
+        // mirrored, with its own lightmap uvs
+        let lightmap_uvs = [Vec2::splat(0.5); 4];
+        instance.position_matrix[0] = Vec3::NEG_X;
+        instance.position_matrix[3] = Vec3::new(5.0, 0.0, 2.0);
+        instance.lightmap_uvs = lightmap_uvs.as_ptr();
+        instance.lightmap_offset = Vec2::new(0.25, 0.25);
+        instance.no_shadows = true;
+        app_add_instance(app, instance, materials.as_ptr(), 1);
+
+        // out of range index
+        let mut invalid = mesh();
+        let invalid_indices = [0, 1, 4];
+        invalid.indices = invalid_indices.as_ptr();
+        invalid.index_count = 3;
+        assert_eq!(app_add_mesh(app, invalid), INVALID_MESH);
+
+        build_meshes(unsafe { &mut *app });
+        {
+            let app = unsafe { &*app };
+
+            let mesh = &app.meshes[0];
+            assert_eq!(mesh.vertices.len(), 6);
+            // z is negated, so the winding is flipped
+            assert_eq!(mesh.indices, [0, 2, 1, 3, 5, 4]);
+            assert_eq!(mesh.vertices[4].position, Vec3::new(1.0, 1.0, 0.0));
+            assert_eq!(mesh.vertices[0].uv, Vec2::new(0.0, 1.0));
+            assert_eq!(mesh.vertices[0].decode_normal(), Vec3::NEG_Z);
+            assert_eq!(mesh.main_uvs[2][..2], [1.0, 0.0]);
+            assert_eq!(mesh.main_uvs[3][..2], [2.0, 0.0]);
+            assert_eq!(mesh.tangents[0], [0.0; 4]);
+
+            let mesh = &app.meshes[2];
+            assert_eq!(mesh.vertices.len(), 3);
+            // the first two vertices are swapped
+            assert_eq!(mesh.vertices[0].position, Vec3::new(4.0, 0.0, -2.0));
+            assert_eq!(mesh.vertices[1].position, Vec3::new(5.0, 0.0, -2.0));
+            assert_eq!(mesh.vertices[0].uv, Vec2::new(0.75, 0.25));
+        }
+        app_destroy(app);
     }
 
     fn generate_tangents(

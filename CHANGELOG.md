@@ -5,9 +5,11 @@
 - The bake now runs on a thread created by the native library instead of C#
   - Script changes during a bake are reloaded after it finishes
   - The preview is stopped before scripts reload
+- Meshes are copied to the native library once and shared by all renderers using them, bakes start faster and use less memory while starting
 - Fixed failed bakes continuing as if they were successful
 - Fixed a possible crash when closing the preview
 - Fixed bakes not cancelling while baking shadowmasks
+- Fixed a crash when baking terrains, and terrain lightmaps not being imported
 
 # v0.16.0
 
