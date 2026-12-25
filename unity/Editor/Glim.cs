@@ -160,12 +160,9 @@ namespace Glim
             this.skyboxPixels = SkyboxCapture.Capture(SceneManager.GetActiveScene());
             this.ambientPixels = SkyboxCapture.CaptureAmbient(this.skyboxPixels);
 
-            var bakerId = GlobalObjectId.GetGlobalObjectIdSlow(lightmapper);
-
             SerializedObject lda;
             if (!config.is_preview)
             {
-                // scene reopened, references lost here
                 storage = LightingData.CreateAsset(SceneManager.GetActiveScene());
                 lda = new SerializedObject(storage);
                 LightingData.InspectorModeObject.SetValue(lda, InspectorMode.DebugInternal);
@@ -177,7 +174,6 @@ namespace Glim
 
             scene = SceneManager.GetActiveScene();
             var rootObjects = scene.GetRootGameObjects().Where(x => x.activeInHierarchy);
-            lightmapper = (GlimLightmapper)GlobalObjectId.GlobalObjectIdentifierToObjectSlow(bakerId);
 
             this.outputDir = Path.Combine(Path.GetDirectoryName(scene.path), scene.name);
             if (!AssetDatabase.IsValidFolder(this.outputDir))

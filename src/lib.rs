@@ -48,6 +48,7 @@ mod buffer;
 mod camera;
 mod compute_shader;
 mod cwbvh;
+mod light_probes;
 mod light_tree;
 mod lights;
 mod mesh;

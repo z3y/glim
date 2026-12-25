@@ -850,17 +850,6 @@ namespace Glim
 
 #endif
 
-        // Refocus the window for QoL
-        static void RestoreSelection()
-        {
-            var baker = UnityEngine.Object.FindAnyObjectByType<GlimLightmapper>();
-
-            if (baker != null)
-            {
-                Selection.activeGameObject = baker.gameObject;
-            }
-        }
-
         public static void Start(GlimLightmapper baker, Bindings.GlimConfig config)
         {
             if (_running)
@@ -897,7 +886,7 @@ namespace Glim
 #if GLIM_APV
             if (!config.is_preview)
             {
-                // after the BakeContext, the lighting data asset is created with a regular unity bake in a temp scene
+                // after the BakeContext, the baked light probes have to be first in the list
                 AdaptiveProbeVolumeBake.AddProbes(ctx, ctx.lightProbeRadius);
             }
 #endif
@@ -911,7 +900,6 @@ namespace Glim
             {
                 _progressID = Progress.Start("", null, Progress.Options.None);
                 Progress.RegisterCancelCallback(_progressID, () => { Cancel(); return true; });
-                RestoreSelection();
             }
             else
             {
