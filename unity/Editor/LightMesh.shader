@@ -2,12 +2,14 @@ Shader "Unlit/Light Mesh"
 {
     Properties
     {
-        [Enum(Point, 0, Spot, 1, Directional, 2, Area, 3)] _LightType ("Light Type", Int) = 0
+        [Enum(Point, 0, Spot, 1, Directional, 2, Area, 3, Disc, 4)] _LightType ("Light Type", Int) = 0
         _LightColor ("Light Color", Color) = (1,1,1,1)
         _LightIntensity ("Light Intensity", Float) = 1.0
         _LightSpotAngle ("Spot Angle", Range(0, 179)) = 30
         _LightDirectionalAngle ("Directional Angle", Float) = 0.526
-        // todo light range
+        _LightSpotInnerPercent ("Spot Inner Percent", Float) = 80
+        _LightRange ("Range", Float) = 10
+        [Enum(Inverse Square, 0, Legacy BIRP, 1)] _LightFalloffType ("Falloff", Int) = 0
     }
     SubShader
     {
@@ -28,6 +30,9 @@ Shader "Unlit/Light Mesh"
             float _LightIntensity;
             float _LightSpotAngle;
             float _LightDirectionalAngle;
+            float _LightSpotInnerPercent;
+            float _LightRange;
+            uint _LightFalloffType;
 
             struct Attributes
             {
@@ -39,6 +44,7 @@ Shader "Unlit/Light Mesh"
             {
                 float4 positionCS : SV_POSITION;
                 float3 positionWS : POSITIONWS;
+                float2 positionOS : POSITIONOS;
             };
 
             float3 CameraPositionWS()
@@ -51,7 +57,7 @@ Shader "Unlit/Light Mesh"
                 Varyings o;
 
                 float3 positionOS = attributes.positionOS;
-                if (_LightType == 3)
+                if (_LightType >= 3)
                 {
                     positionOS.z = 0.0;
                 }
@@ -60,6 +66,7 @@ Shader "Unlit/Light Mesh"
                 o.positionCS = mul(UNITY_MATRIX_VP, float4(positionWS, 1.0));
 
                 o.positionWS = positionWS;
+                o.positionOS = positionOS.xy;
 
                 return o;
             }
@@ -93,6 +100,19 @@ Shader "Unlit/Light Mesh"
                 spotOffset = -cosOuter * spotScale;
             }
 
+            // Mirrors LightFalloff in light.slang
+            float LightFalloff(float distanceSquare)
+            {
+                float t = distanceSquare / max(_LightRange * _LightRange, 1e-6);
+                if (_LightFalloffType == 0)
+                {
+                    float smoothFactor = saturate(1.0 - t * t);
+                    return (smoothFactor * smoothFactor) / max(distanceSquare, 0.0001);
+                }
+
+                return saturate((1.0 - t) / 0.36) / (1.0 + 25.0 * t);
+            }
+
             struct FragOutput
             {
                 float4 color : SV_Target;
@@ -103,11 +123,7 @@ Shader "Unlit/Light Mesh"
             {
                 float3 lightPosition = UNITY_MATRIX_M._m03_m13_m23;
 
-                float objectScale = float3(
-                    length(UNITY_MATRIX_M._m00_m10_m20),
-                    length(UNITY_MATRIX_M._m01_m11_m21),
-                    length(UNITY_MATRIX_M._m02_m12_m22)
-                );
+                float objectScale = length(UNITY_MATRIX_M._m00_m10_m20);
 
                 float3 objectForward = -normalize(UNITY_MATRIX_M._m02_m12_m22);
 
@@ -127,27 +143,40 @@ Shader "Unlit/Light Mesh"
 
                 float3 positionWS = ro + rd * t;
 
-                if (_LightType == 3)
+                if (_LightType >= 3)
                 {
                     positionWS = varyings.positionWS;
                     float3 toCam = normalize(CameraPositionWS() - positionWS);
                     bool facingCam = dot(objectForward, toCam) < 0.0;
 
                     t = facingCam ? 0 : -1;
+
+                    if (_LightType == 4 && length(varyings.positionOS) > 0.5)
+                    {
+                        t = -1;
+                    }
                 }
 
+                float3 toLight = lightPosition - ro;
+                float distanceSquare = dot(toLight, toLight);
+
+                // Light arriving at the probe, the same as in the bake
+                float attenuation = 1.0;
+                if (_LightType == 0 || _LightType == 1)
+                {
+                    attenuation = LightFalloff(distanceSquare);
+                }
                 if (_LightType == 1)
                 {
                     float spotScale;
                     float spotOffset;
-                    GetSpotScaleOffset(_LightSpotAngle, 100, spotScale, spotOffset);
-                    float3 l = normalize(positionWS - ro);
-                    float spotAttenuation = GetSpotAngleAttenuation(-objectForward, l, spotScale, spotOffset);
+                    GetSpotScaleOffset(_LightSpotAngle, _LightSpotInnerPercent, spotScale, spotOffset);
+                    attenuation *= GetSpotAngleAttenuation(-objectForward, normalize(toLight), spotScale, spotOffset);
+                }
 
-                    if (spotAttenuation <= 0)
-                    {
-                        t = -1.0;
-                    }
+                if (attenuation <= 0.0)
+                {
+                    t = -1.0;
                 }
 
                 if (t <= -1.0)
@@ -155,27 +184,29 @@ Shader "Unlit/Light Mesh"
                     discard;
                 }
 
-                float4 color = 1.0;
+                float3 radiance = _LightColor.rgb * _LightIntensity * attenuation;
 
-                // todo verify this
-                float intensityScale = 1.0;
-                if (_LightType == 0 || _LightType == 1)
+                // Area lights in the bake have a radiance of color * intensity. For the others the light is spread
+                // over the solid angle of the sphere, divided by PI because the bake doesn't divide the diffuse by it.
+                if (_LightType < 3)
                 {
-                    intensityScale = (4.0 * UNITY_PI) * radius * radius;
-                }
-                if (_LightType == 2)
-                {
-                    float theta = radians(_LightDirectionalAngle * 0.5);
-                    float solidAngle = 2.0 * UNITY_PI * (1.0 - cos(theta));
-                    intensityScale = solidAngle;
-                }
-                if (_LightType == 3)
-                {
-                    float area = length(UNITY_MATRIX_M._m00_m10_m20) * length(UNITY_MATRIX_M._m01_m11_m21);
-                    intensityScale = UNITY_PI * area;
+                    float sinThetaSquare = saturate(radius * radius / distanceSquare);
+                    if (_LightType == 2)
+                    {
+                        float sinTheta = sin(radians(_LightDirectionalAngle * 0.5));
+                        sinThetaSquare = sinTheta * sinTheta;
+                    }
+
+                    // 2 * (1 - cosTheta), precise for small angles
+                    float solidAngleOverPi = 2.0 * sinThetaSquare / (1.0 + sqrt(1.0 - sinThetaSquare));
+                    radiance /= max(solidAngleOverPi, 1e-7);
                 }
 
-                color.rgb = _LightColor.rgb * _LightIntensity / max(intensityScale, 0.001);
+                // stay in the half precision range of the cubemap
+                float maxRadiance = max(radiance.r, max(radiance.g, radiance.b));
+                radiance *= min(1.0, 60000.0 / max(maxRadiance, 1e-6));
+
+                float4 color = float4(radiance, 1.0);
 
                 float4 positionCS = mul(UNITY_MATRIX_VP, float4(positionWS, 1.0));
                 float ndcDepth = positionCS.z / positionCS.w;

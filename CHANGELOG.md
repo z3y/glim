@@ -20,7 +20,11 @@
   - An 8192 lightmap with Mono SH uses about 4.5 GB less memory and 1 GB less VRAM at the peak
 - Fixed failed bakes continuing as if they were successful
 - Fixed seams not being found on some surfaces facing exactly along the Z axis
-- Fixed light meshes in reflection probes ignoring the color temperature
+- Light meshes in reflection probes now have the same brightness as the lights in the bake
+  - They were too dark before, and now also use the range, falloff and inner spot angle of the light
+  - Added support for disc lights
+  - Fixed the color temperature being ignored
+- Fixed one mesh with infinite UVs shrinking all the other objects in the lightmap group to nothing
 - Fixed a possible crash when closing the preview
 - Fixed bakes not cancelling while baking shadowmasks
 - Fixed bakes failing with an out of memory error in scenes saved with an unknown lightmap mode, the error now says to select it again

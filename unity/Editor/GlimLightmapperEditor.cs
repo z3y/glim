@@ -168,7 +168,7 @@ namespace Glim
             var bakeReflectionButton = CreateIconButton("ReflectionProbe Icon", "Bake Reflections", "Render Reflection Probes", 35);
             bakeReflectionButton.clicked += () =>
             {
-                BakeAllReflectionProbesSnapshots(EditorSceneManager.GetActiveScene(), lightmapper.reflectionProbesSuperSampling ? 2 : 1, lightmapper.reflectionProbesSpecular);
+                BakeAllReflectionProbesSnapshots(EditorSceneManager.GetActiveScene(), lightmapper.reflectionProbesSuperSampling ? 2 : 1, lightmapper.reflectionProbesSpecular, Bindings.GlimConfig.GetLightFalloff(lightmapper.lightFalloff));
             };
             horizontal.Add(bakeReflectionButton);
 
@@ -375,7 +375,86 @@ namespace Glim
             return field;
         }
 
-        public static void BakeAllReflectionProbesSnapshots(Scene scene, int supersampling, bool specularProbes)
+        /// <summary>
+        /// Creates a mesh for each light, with the same brightness as the light has in the bake
+        /// </summary>
+        static void CreateLightMeshes(IEnumerable<Light> lights, uint lightFalloff, List<GameObject> lightMeshes)
+        {
+            var lightMeshMat = AssetDatabase.LoadAssetAtPath<Material>("Packages/io.github.z3y.glim/Editor/LightMesh.mat");
+
+            foreach (var l in lights)
+            {
+                if (l.type != LightType.Point && l.type != LightType.Spot && l.type != LightType.Directional &&
+                    l.type != LightType.Rectangle && l.type != LightType.Disc)
+                {
+                    continue;
+                }
+
+                GameObject go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                go.name = "Light Mesh";
+                lightMeshes.Add(go);
+
+                go.transform.position = l.transform.position;
+                go.transform.forward = l.transform.forward;
+
+                GameObjectUtility.SetStaticEditorFlags(go, StaticEditorFlags.ReflectionProbeStatic);
+
+                var mr = go.GetComponent<MeshRenderer>();
+                mr.sharedMaterial = lightMeshMat;
+
+                var mpb = new MaterialPropertyBlock();
+
+                var color = l.color;
+                if (l.useColorTemperature)
+                {
+                    color *= Mathf.CorrelatedColorTemperatureToRGB(l.colorTemperature).gamma;
+                }
+                mpb.SetColor("_LightColor", color);
+                mpb.SetFloat("_LightIntensity", l.intensity);
+                mpb.SetFloat("_LightRange", l.range);
+                mpb.SetInt("_LightFalloffType", (int)lightFalloff);
+
+#if UNITY_6000_6_OR_NEWER
+                float r = Mathf.Max(l.shapeRadius, 0.002f) * 2.0f;
+#else
+                float r = Mathf.Max(l.shadowRadius, 0.002f) * 2.0f;
+#endif
+
+                if (l.type == LightType.Point)
+                {
+                    mpb.SetInt("_LightType", 0);
+                    go.transform.localScale = new Vector3(r, r, r);
+                }
+                else if (l.type == LightType.Spot)
+                {
+                    mpb.SetInt("_LightType", 1);
+                    mpb.SetFloat("_LightSpotAngle", l.spotAngle);
+                    mpb.SetFloat("_LightSpotInnerPercent", BakeContext.GetSpotInnerPercent(l));
+                    go.transform.localScale = new Vector3(r, r, r);
+                }
+                else if (l.type == LightType.Directional)
+                {
+                    mpb.SetInt("_LightType", 2);
+                    mpb.SetFloat("_LightDirectionalAngle", l.shadowAngle);
+                    go.transform.localScale = new Vector3(999, 999, 999); // todo this needs to be visible from all reflection probes and still not get culled
+                }
+                else if (l.type == LightType.Rectangle)
+                {
+                    mpb.SetInt("_LightType", 3);
+                    go.transform.localScale = new Vector3(l.areaSize.x, l.areaSize.y, 0.01f);
+                }
+                else if (l.type == LightType.Disc)
+                {
+                    float diameter = l.areaSize.x * 2.0f;
+                    mpb.SetInt("_LightType", 4);
+                    go.transform.localScale = new Vector3(diameter, diameter, 0.01f);
+                }
+
+                mr.SetPropertyBlock(mpb);
+            }
+        }
+
+        public static void BakeAllReflectionProbesSnapshots(Scene scene, int supersampling, bool specularProbes, uint lightFalloff)
         {
             if (Lightmapping.lightingDataAsset == null)
             {
@@ -387,72 +466,7 @@ namespace Glim
 
             var probes = root.SelectMany(x => x.GetComponentsInChildren<ReflectionProbe>(false)).ToArray();
 
-            var speculars = new List<GameObject>();
-            if (specularProbes)
-            {
-                var lights = root.SelectMany(x => x.GetComponentsInChildren<Light>(true))
-                    .Where(l => l.enabled && l.gameObject.activeInHierarchy)
-                    .Distinct()
-                    .ToArray();
-
-                var lightMeshMat = AssetDatabase.LoadAssetAtPath<Material>("Packages/io.github.z3y.glim/Editor/LightMesh.mat");
-
-                foreach (var l in lights)
-                {
-                    GameObject go = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                    go.name = "Light Mesh";
-                    speculars.Add(go);
-
-                    go.transform.position = l.transform.position;
-                    go.transform.forward = l.transform.forward;
-
-                    GameObjectUtility.SetStaticEditorFlags(go, StaticEditorFlags.ReflectionProbeStatic);
-
-                    var mr = go.GetComponent<MeshRenderer>();
-                    mr.sharedMaterial = lightMeshMat;
-
-                    var mpb = new MaterialPropertyBlock();
-
-                    var color = l.color;
-                    if (l.useColorTemperature)
-                    {
-                        color *= Mathf.CorrelatedColorTemperatureToRGB(l.colorTemperature).gamma;
-                    }
-                    mpb.SetColor("_LightColor", color);
-                    mpb.SetFloat("_LightIntensity", l.intensity);
-
-#if UNITY_6000_6_OR_NEWER
-                    float r = Mathf.Max(l.shapeRadius, 0.002f) * 2.0f;
-#else
-                    float r = Mathf.Max(l.shadowRadius, 0.002f) * 2.0f;
-#endif
-
-                    if (l.type == LightType.Point)
-                    {
-                        mpb.SetInt("_LightType", 0);
-                        go.transform.localScale = new Vector3(r, r, r);
-                    }
-                    else if (l.type == LightType.Spot)
-                    {
-                        mpb.SetInt("_LightType", 1);
-                        mpb.SetFloat("_LightSpotAngle", l.spotAngle);
-                        go.transform.localScale = new Vector3(r, r, r);
-                    }
-                    else if (l.type == LightType.Directional)
-                    {
-                        mpb.SetInt("_LightType", 2);
-                        mpb.SetFloat("_LightDirectionalAngle", l.shadowAngle);
-                        go.transform.localScale = new Vector3(999, 999, 999); // todo this needs to be visible from all reflection probes and still not get culled
-                    }
-                    else if (l.type == LightType.Rectangle)
-                    {
-                        mpb.SetInt("_LightType", 3);
-                        go.transform.localScale = new Vector3(l.areaSize.x, l.areaSize.y, 0.01f);
-                    }
-
-                    mr.SetPropertyBlock(mpb);
-                }
-            }
+            var lightMeshes = new List<GameObject>();
 
             if (supersampling > 1)
             {
@@ -464,6 +478,12 @@ namespace Glim
 
             try
             {
+                if (specularProbes)
+                {
+                    var lights = root.SelectMany(x => x.GetComponentsInChildren<Light>(false)).Where(l => l.enabled);
+                    CreateLightMeshes(lights, lightFalloff, lightMeshes);
+                }
+
                 MethodInfo bakeMethod = typeof(Lightmapping).GetMethod(
                     "BakeAllReflectionProbesSnapshots",
                     BindingFlags.Static | BindingFlags.NonPublic
@@ -491,7 +511,7 @@ namespace Glim
                     }
                 }
 
-                foreach (var go in speculars)
+                foreach (var go in lightMeshes)
                 {
                     DestroyImmediate(go);
                 }

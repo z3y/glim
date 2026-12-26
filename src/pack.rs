@@ -1,9 +1,10 @@
-use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
+use rayon::iter::{IntoParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 
 use core::slice;
 use glam::{DVec2, Vec2, Vec3};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::ops::Range;
 
 /// With fewer the scale is noticeably smaller than what would fit
 const MIN_ITERATIONS: u32 = 10;
@@ -130,6 +131,13 @@ impl Chart {
     }
 
     fn offset_uvs(&mut self) {
+        // a single invalid vertex would shrink all the other charts to nothing
+        for uv in &mut self.uvs {
+            if !uv.is_finite() {
+                *uv = Vec2::ZERO;
+            }
+        }
+
         let mut min_x = f32::MAX;
         let mut min_y = f32::MAX;
 
@@ -627,25 +635,25 @@ impl UVPacker {
         let results: Vec<Option<Vec<(u32, u32)>>> = orders
             .par_iter_mut()
             .map(|order| {
+                let mut packing = Packing::new(self.width, self.height, self.charts.len());
                 for _ in 0..=retries {
-                    match self.place_charts(order) {
-                        Ok(placements) => return Some(placements),
-                        Err(0) => return None,
-                        Err(failed) => {
-                            // the scale is far too large if a lot is still missing
-                            let mut unplaced = 0;
-                            for &chart in &order[failed..] {
-                                unplaced += self.charts[chart as usize].bitmap.count_pixels();
-                            }
-                            if self.charts.len() > 100 && unplaced > total / 20 {
-                                return None;
-                            }
+                    let Some(failed) = packing.place_charts(&self.charts, order) else {
+                        return Some(packing.placements);
+                    };
 
-                            // place the chart that didn't fit earlier and try again
-                            let chart = order.remove(failed);
-                            order.insert(failed / 2, chart);
-                        }
+                    // the scale is far too large if a lot is still missing
+                    let mut unplaced = 0;
+                    for &chart in &order[failed..] {
+                        unplaced += self.charts[chart as usize].bitmap.count_pixels();
                     }
+                    if failed == 0 || (self.charts.len() > 100 && unplaced > total / 20) {
+                        return None;
+                    }
+
+                    // place the chart that didn't fit earlier and try again
+                    packing.remove_charts(&self.charts, order, failed / 2);
+                    let chart = order.remove(failed);
+                    order.insert(failed / 2, chart);
                 }
                 None
             })
@@ -654,32 +662,6 @@ impl UVPacker {
         let placements = results.into_iter().flatten().next()?;
         self.coverage = covered as f32 / total as f32;
         Some(placements)
-    }
-
-    /// Places each chart at the lowest free spot. Returns the offset of each chart, or the position
-    /// in `order` of the first one that doesn't fit.
-    fn place_charts(&self, order: &[u32]) -> Result<Vec<(u32, u32)>, usize> {
-        let mut atlas = Atlas::new(self.width, self.height);
-        let mut placements = vec![(0, 0); self.charts.len()];
-
-        // Row of the last chart with the same size, there is usually no space for another one below
-        let mut start_rows: HashMap<(u32, u32), u32> = HashMap::new();
-
-        for (i, &chart_index) in order.iter().enumerate() {
-            let chart = &self.charts[chart_index as usize];
-            let size = (chart.bitmap.width, chart.bitmap.height);
-            let start_row = start_rows.get(&size).copied().unwrap_or(0);
-
-            let Some((x, y)) = atlas.find_placement(chart, start_row) else {
-                return Err(i);
-            };
-
-            atlas.place(&chart.bitmap, x, y);
-            start_rows.insert(size, y);
-            placements[chart_index as usize] = (x, y);
-        }
-
-        Ok(placements)
     }
 
     /// Part of the lightmap that is used by the charts, including their margin
@@ -748,6 +730,64 @@ fn longest_run(words: &[u64], unset: bool) -> (u32, u32) {
     longest
 }
 
+/// Charts placed in one order
+struct Packing {
+    atlas: Atlas,
+    /// Offset of each chart
+    placements: Vec<(u32, u32)>,
+    /// How many charts of the order are placed
+    placed: usize,
+}
+
+impl Packing {
+    fn new(width: u32, height: u32, charts: usize) -> Self {
+        Self {
+            atlas: Atlas::new(width, height),
+            placements: vec![(0, 0); charts],
+            placed: 0,
+        }
+    }
+
+    /// Places the remaining charts at the lowest free spot. Returns the position in `order` of the
+    /// first one that doesn't fit.
+    fn place_charts(&mut self, charts: &[Chart], order: &[u32]) -> Option<usize> {
+        // Row of the last chart with the same size, there is usually no space for another one below
+        let mut start_rows: HashMap<(u32, u32), u32> = HashMap::new();
+        for &index in &order[..self.placed] {
+            let bitmap = &charts[index as usize].bitmap;
+            let row = self.placements[index as usize].1;
+            start_rows.insert((bitmap.width, bitmap.height), row);
+        }
+
+        while self.placed < order.len() {
+            let index = order[self.placed] as usize;
+            let chart = &charts[index];
+            let size = (chart.bitmap.width, chart.bitmap.height);
+            let start_row = start_rows.get(&size).copied().unwrap_or(0);
+
+            let Some((x, y)) = self.atlas.find_placement(chart, start_row) else {
+                return Some(self.placed);
+            };
+
+            self.atlas.place(&chart.bitmap, x, y);
+            start_rows.insert(size, y);
+            self.placements[index] = (x, y);
+            self.placed += 1;
+        }
+
+        None
+    }
+
+    /// Removes the charts that were placed after the first `keep`
+    fn remove_charts(&mut self, charts: &[Chart], order: &[u32], keep: usize) {
+        for &index in &order[keep..self.placed] {
+            let (x, y) = self.placements[index as usize];
+            self.atlas.remove(&charts[index as usize].bitmap, x, y);
+        }
+        self.placed = keep;
+    }
+}
+
 /// The lightmap while it's being filled with charts
 struct Atlas {
     bitmap: Bitmap,
@@ -764,6 +804,15 @@ impl Atlas {
             free_runs: vec![width; height as usize],
             first_free_row: 0,
         }
+    }
+
+    fn remove(&mut self, chart: &Bitmap, x: u32, y: u32) {
+        self.bitmap.paint(chart, x, y);
+
+        for row in y..y + chart.height {
+            self.free_runs[row as usize] = longest_run(self.bitmap.row(row), true).1;
+        }
+        self.first_free_row = self.first_free_row.min(y);
     }
 
     fn place(&mut self, chart: &Bitmap, x: u32, y: u32) {
@@ -786,13 +835,39 @@ impl Atlas {
             return None;
         }
 
-        let max_x = self.bitmap.width - width;
-        let max_y = self.bitmap.height - height;
+        let start = start_row.max(self.first_free_row);
+        let end = self.bitmap.height - height + 1;
+
+        // Small charts are found faster than it takes to start more threads, and most of the others
+        // fit close to the first row
+        const BLOCK: u32 = 32;
+        let first_end = if height < BLOCK {
+            end
+        } else {
+            (start + BLOCK).min(end)
+        };
+        let placement = self.find_placement_in_rows(chart, start..first_end);
+        if placement.is_some() || first_end >= end {
+            return placement;
+        }
+
+        // the lowest position is always used, so the result doesn't depend on the threads
+        let blocks = (end - first_end).div_ceil(BLOCK);
+        (0..blocks).into_par_iter().find_map_first(|block| {
+            let block_start = first_end + block * BLOCK;
+            let block_end = (block_start + BLOCK).min(end);
+            self.find_placement_in_rows(chart, block_start..block_end)
+        })
+    }
+
+    fn find_placement_in_rows(&self, chart: &Chart, rows: Range<u32>) -> Option<(u32, u32)> {
+        let height = chart.bitmap.height;
+        let max_x = self.bitmap.width - chart.bitmap.width;
 
         // Chart row that didn't fit last, it's checked first because it probably won't fit again
         let mut last_row = 0;
 
-        for y in start_row.max(self.first_free_row)..=max_y {
+        for y in rows {
             // Skip the whole row if any row of the chart is wider than the space that is left
             let too_wide =
                 |row: u32| self.free_runs[(y + row) as usize] < chart.row_runs[row as usize].1;
@@ -896,6 +971,7 @@ impl Bitmap {
         self.pixels[row + last] |= last_mask;
     }
 
+    /// Charts never overlap, so painting one again at the same place removes it
     fn paint(&mut self, other: &Bitmap, ox: u32, oy: u32) {
         let word_off = ox as usize / 64;
         let shift = ox % 64;
@@ -917,12 +993,12 @@ impl Bitmap {
                 let tw = trow + word_off + cw;
 
                 if tw < self.pixels.len() {
-                    self.pixels[tw] |= word << shift;
+                    self.pixels[tw] ^= word << shift;
                 }
                 if shift > 0 {
                     let hi = word >> (64 - shift);
                     if hi != 0 && tw + 1 < self.pixels.len() {
-                        self.pixels[tw + 1] |= hi;
+                        self.pixels[tw + 1] ^= hi;
                     }
                 }
             }
@@ -1436,6 +1512,74 @@ mod tests {
                         assert!(!covered, "extra pixel {x} {y} of {v:?}");
                     }
                 }
+            }
+        }
+    }
+
+    /// Meshes with overlapping, missing or invalid UVs can't break the packing of the other ones
+    #[test]
+    fn packer_handles_bad_meshes() {
+        let quad = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+        let nan = Vec2::splat(f32::NAN);
+        let infinite = Vec2::new(f32::INFINITY, 0.5);
+        let bad_uvs = [
+            // the same quad twice, on top of each other
+            vec![
+                quad[0], quad[1], quad[2], quad[3], quad[0], quad[1], quad[2], quad[3],
+            ],
+            vec![Vec2::ZERO; 4],
+            vec![Vec2::ZERO, Vec2::X, Vec2::X * 2.0, Vec2::X * 3.0],
+            vec![quad[0], nan, quad[2], quad[3]],
+            vec![nan; 4],
+            vec![quad[0], infinite, quad[2], quad[3]],
+            vec![Vec2::ZERO, Vec2::X * 1e30, Vec2::ONE * 1e30, Vec2::Y],
+        ];
+
+        for (i, uvs) in bad_uvs.iter().enumerate() {
+            for split in [false, true] {
+                let mut packer = UVPacker::new(128, 128, 10, split, 0.0);
+                for mesh_id in 0..20 {
+                    packer.add_mesh(
+                        &[Vec3::ZERO; 4],
+                        &quad,
+                        &[0, 1, 2, 0, 2, 3],
+                        1.0,
+                        mesh_id,
+                        None,
+                    );
+                }
+                let mut indices = vec![0, 1, 2, 0, 2, 3];
+                if uvs.len() == 8 {
+                    indices.extend([4, 5, 6, 4, 6, 7]);
+                }
+                let positions = vec![Vec3::ZERO; uvs.len()];
+                packer.add_mesh(&positions, uvs, &indices, 1.0, 20, None);
+
+                assert!(packer.pack());
+
+                // the last one is valid, so it's allowed to use all the space
+                if i < bad_uvs.len() - 1 {
+                    let scale = packer.charts()[0].final_scale;
+                    assert!(scale > 10.0, "bad mesh {i} shrinks the others to {scale}");
+                }
+
+                let mut atlas = Bitmap::new(128, 128);
+                let mut pixels = 0;
+                for chart in packer.charts() {
+                    let mut bitmap = Bitmap::empty();
+                    bitmap.rasterize(
+                        &chart
+                            .base_uvs
+                            .iter()
+                            .map(|uv| *uv * chart.final_scale)
+                            .collect::<Vec<_>>(),
+                        &chart.indices,
+                    );
+                    pixels += bitmap.count_pixels();
+                    atlas.paint(&bitmap, chart.placed_offset.0, chart.placed_offset.1);
+                }
+                // overlapping pixels would be cleared
+                assert_eq!(atlas.count_pixels(), pixels);
             }
         }
     }

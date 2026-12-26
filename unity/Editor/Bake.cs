@@ -539,7 +539,7 @@ namespace Glim
 
                 if (_context.bakeReflectionProbes)
                 {
-                    GlimLightmapperEditor.BakeAllReflectionProbesSnapshots(_context.scene, _context.reflectionProbesSuperSampling ? 2 : 1, _context.reflectionProbesSpecular);
+                    GlimLightmapperEditor.BakeAllReflectionProbesSnapshots(_context.scene, _context.reflectionProbesSuperSampling ? 2 : 1, _context.reflectionProbesSpecular, _context.lightFalloff);
                 }
 
                 using var lda3 = new SerializedObject(Lightmapping.lightingDataAsset);

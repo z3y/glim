@@ -120,16 +120,15 @@ namespace Glim
                 this.antialiasing = antialiasing;
                 this.leak_detection = leak_detection;
 
-                var currentPipeline = GraphicsSettings.currentRenderPipeline;
-                uint autoFalloff = 0;
-                if (currentPipeline == null) // BuiltIn
-                {
-                    autoFalloff = 1;
-                }
+                this.light_falloff = GetLightFalloff(falloff);
+            }
 
-                this.light_falloff = falloff switch
+            public static uint GetLightFalloff(LightFalloffType falloff)
+            {
+                bool builtIn = GraphicsSettings.currentRenderPipeline == null;
+                return falloff switch
                 {
-                    LightFalloffType.Auto => autoFalloff,
+                    LightFalloffType.Auto => builtIn ? 1u : 0u,
                     LightFalloffType.InverseSquare => 0,
                     LightFalloffType.LegacyBIRP => 1,
                     _ => 0,

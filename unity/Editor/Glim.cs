@@ -115,6 +115,7 @@ namespace Glim
         public bool reflectionProbesSuperSampling;
         public bool reflectionProbesSpecular;
         public bool bakeReflectionProbes;
+        public uint lightFalloff;
         public bool playBakeCompletionSound;
         public string skyboxReflectionPath;
 
@@ -131,6 +132,20 @@ namespace Glim
         public static string GetOutputDir(Scene scene)
         {
             return Path.Combine(Path.GetDirectoryName(scene.path), scene.name);
+        }
+
+        /// <summary>
+        /// BIRP doesn't have an inner angle, it's only used there with the additional light settings
+        /// </summary>
+        public static float GetSpotInnerPercent(Light light)
+        {
+            bool builtIn = GraphicsSettings.currentRenderPipeline == null;
+            var glimLight = light.GetComponent<GlimAdditionalLightSettings>();
+            if (builtIn && !(glimLight && glimLight.enabled))
+            {
+                return 80.0f;
+            }
+            return light.innerSpotAngle / light.spotAngle * 100.0f;
         }
 
         private static int GetDepth(Transform t)
@@ -155,6 +170,7 @@ namespace Glim
             this.lightmapMode = lightmapper.lightmapMode;
             this.reflectionProbesSuperSampling = lightmapper.reflectionProbesSuperSampling;
             this.reflectionProbesSpecular = lightmapper.reflectionProbesSpecular;
+            this.lightFalloff = config.light_falloff;
             this.isPreview = config.is_preview;
             this.bakeReflectionProbes = lightmapper.bakeReflectionProbes;
             this.playBakeCompletionSound = lightmapper.playBakeCompletionSound;
@@ -202,7 +218,6 @@ namespace Glim
             }
 
             var lights = rootObjects.SelectMany(x => x.GetComponentsInChildren<Light>(false)).ToArray();
-            var builtIn = GraphicsSettings.currentRenderPipeline == null;
 
             var uniqueCookies = new List<Texture>();
 
@@ -278,7 +293,6 @@ namespace Glim
                     l.spot_outer = light.spotAngle;
                     l.ty = Bindings.LightType.Spot;
                     l.direction = -light.transform.forward;
-                    l.spot_inner_percent = 80;
                 }
                 if (light.type == LightType.Rectangle)
                 {
@@ -310,16 +324,11 @@ namespace Glim
                     }
                 }
 
-                if (!builtIn)
-                {
-                    l.spot_inner_percent = light.innerSpotAngle / light.spotAngle * 100.0f;
-                }
+                l.spot_inner_percent = GetSpotInnerPercent(light);
 
                 var glimLight = light.GetComponent<GlimAdditionalLightSettings>();
                 if (glimLight && glimLight.enabled)
                 {
-                    l.spot_inner_percent = light.innerSpotAngle / light.spotAngle * 100.0f;
-
                     if ((light.type == LightType.Rectangle || light.type == LightType.Disc) && glimLight.areaCookie)
                     {
                         if (uniqueCookies.Contains(glimLight.areaCookie))
