@@ -154,7 +154,7 @@ bool BVHTraceRay(Ray ray, out Hit hit, bool shadowRay, bool shadowRenderers, boo
     uint octinv = 7u - ((neg.x ? 4u : 0u) | (neg.y ? 2u : 0u) | (neg.z ? 1u : 0u));
     uint octinv4 = octinv * 0x1010101u;
 
-    uint2 stack[32];
+    uint2 stack[BVH_STACK_SIZE];
     uint stackPtr = 0;
     uint2 nodeGroup = uint2(0, 0x80000000u);
     uint2 triGroup = uint2(0, 0u);

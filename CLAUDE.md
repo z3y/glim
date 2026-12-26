@@ -16,6 +16,7 @@ cargo test --release bench_bake -- --ignored --nocapture   # GPU timings of a la
 cargo test --release test_job           # starting, cancelling and failing bakes on the render thread
 cargo test --release test_instances     # building the world space meshes
 cargo test --release cwbvh              # BVH unit tests, no GPU needed
+cargo test --release bench_cwbvh -- --ignored --nocapture  # BVH build time and traversal steps for each ray, no GPU needed
 cargo test --release light_probes       # light probe data unit tests, no GPU needed
 ```
 
@@ -55,7 +56,7 @@ The library works in a right-handed space. With `CoordinateSystem::Unity`, Z is 
 
 ### Shaders
 
-Each entry point is compiled twice, with `ENABLE_RAY_QUERY` 1 and 0, for hardware ray tracing and the software CWBVH. Changes have to work in both. Load `float4` and light data with `LoadFloat4` and `LoadLight`, plain pointer loads are only marked as 4 byte aligned and are slower. A new shader needs an entry in `build.rs` and in `ShaderName` in `src/shader.rs`.
+Each entry point is compiled twice, with `ENABLE_RAY_QUERY` 1 and 0, for hardware ray tracing and the software CWBVH. Changes have to work in both. Load `float4` and light data with `LoadFloat4` and `LoadLight`, plain pointer loads are only marked as 4 byte aligned and are slower. The software traversal stack is sized by the `BVH_STACK_SIZE` specialization constant, set from `Cwbvh::stack_size`, so pipelines have to be created after the BVH. A new shader needs an entry in `build.rs` and in `ShaderName` in `src/shader.rs`.
 
 ### Lighting data asset
 

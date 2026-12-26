@@ -46,7 +46,7 @@ const float AO_RANGE;
 const uint BACKFACE_TEXEL_START;
 
 [vk::constant_id(15)]
-const float CONSTANT_PAD1;
+const uint BVH_STACK_SIZE = 32; // set from the depth of the software BVH
 
 [vk::constant_id(16)]
 const uint GEOMETRIES_0_OFFSET;

@@ -615,6 +615,11 @@ fn initialize_render(app: &mut Glim) {
         .iter()
         .any(|mesh| mesh.transparent && !mesh.indices.is_empty());
 
+    let bvh_stack_size = match &app.gpu_mesh.acceleration_structure {
+        mesh::AccelerationStructureType::BVH { cwbvh } => cwbvh.stack_size,
+        mesh::AccelerationStructureType::RayQuery(_) => 1,
+    };
+
     app.constants = SpecializationConstants {
         hardware_rt: use_ray_query as u32,
         light_falloff_type: config.light_falloff as u32,
@@ -631,7 +636,7 @@ fn initialize_render(app: &mut Glim) {
         ao_intensity: config.ao_intensity,
         ao_range: config.ao_range,
         backface_texel_start: u32::MAX,
-        pad1: 0,
+        bvh_stack_size,
         geometries_0_offset: geometries_offsets[0],
         geometries_1_offset: geometries_offsets[1],
         geometries_2_offset: geometries_offsets[2],
