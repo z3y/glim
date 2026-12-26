@@ -57,51 +57,19 @@ void main(uint3 threadID: SV_DispatchThreadID)
     Light *lights = Push.lights;
     for (uint lightIndex = lightsStart; lightIndex < lightsEnd; lightIndex++)
     {
-        Light light = lights[lightIndex];
+        Light light = LoadLight(lights, lightIndex);
         float3 L;
         float2 xi = DecorrelateSample2D(xiLight, lightIndex);
         float3 current = ShadeLightDirect(light, positionWS, normalWS, xi, throughput, L, false, terminator);
         float NoL = saturate(dot(L, normalWS));
         color.rgb += current * NoL;
-        dominantDirection.xyz += L * Luminance(current * NoL * sampleScale);
+        dominantDirection.xyz += L * Luminance(current * NoL);
         AccumulateL1LightmapDirect(sh, current, L, normalWS);
     }
 
-    ValidateSampleColor(color);
-
-    float *lightmap = Push.lightmap;
-
-    lightmap[index * 3 + 0] += color.x * sampleScale;
-    lightmap[index * 3 + 1] += color.y * sampleScale;
-    lightmap[index * 3 + 2] += color.z * sampleScale;
-
+    AddToTexel(Push.lightmap, index, max(color.rgb, 0.0) * sampleScale);
     if (!mixed)
     {
-        if (LIGHTMAP_MODE == LightmapMode::CombinedSH)
-        {
-            float3 L0 = sh.sh[0].xyz * sampleScale;
-
-            // write L0
-            uint index = index + Push.texelCount;
-            lightmap[index * 3 + 0] += L0.x;
-            lightmap[index * 3 + 1] += L0.y;
-            lightmap[index * 3 + 2] += L0.z;
-
-            float3 combinedSH = EncodeCombinedSHL1(sh);
-            combinedSH *= sampleScale;
-
-            // write L1
-            index += Push.texelCount;
-            lightmap[index * 3 + 0] += combinedSH.x;
-            lightmap[index * 3 + 1] += combinedSH.y;
-            lightmap[index * 3 + 2] += combinedSH.z;
-        }
-        else if (LIGHTMAP_MODE == LightmapMode::DominantDirection)
-        {
-            uint index = index + Push.texelCount;
-            lightmap[index * 3 + 0] += dominantDirection.x;
-            lightmap[index * 3 + 1] += dominantDirection.y;
-            lightmap[index * 3 + 2] += dominantDirection.z;
-        }
+        AddDirectional(Push.lightmap, index, Push.texelCount, sh, dominantDirection.xyz, sampleScale);
     }
 }

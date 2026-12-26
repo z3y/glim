@@ -8,52 +8,6 @@
 
 #include "util.slang"
 
-/* clang-format off */
-static const uint SobolBurleyTable[4][32] =
-{
-    {
-        0x00000001, 0x00000002, 0x00000004, 0x00000008,
-        0x00000010, 0x00000020, 0x00000040, 0x00000080,
-        0x00000100, 0x00000200, 0x00000400, 0x00000800,
-        0x00001000, 0x00002000, 0x00004000, 0x00008000,
-        0x00010000, 0x00020000, 0x00040000, 0x00080000,
-        0x00100000, 0x00200000, 0x00400000, 0x00800000,
-        0x01000000, 0x02000000, 0x04000000, 0x08000000,
-        0x10000000, 0x20000000, 0x40000000, 0x80000000,
-    },
-    {
-        0x00000001, 0x00000003, 0x00000005, 0x0000000f,
-        0x00000011, 0x00000033, 0x00000055, 0x000000ff,
-        0x00000101, 0x00000303, 0x00000505, 0x00000f0f,
-        0x00001111, 0x00003333, 0x00005555, 0x0000ffff,
-        0x00010001, 0x00030003, 0x00050005, 0x000f000f,
-        0x00110011, 0x00330033, 0x00550055, 0x00ff00ff,
-        0x01010101, 0x03030303, 0x05050505, 0x0f0f0f0f,
-        0x11111111, 0x33333333, 0x55555555, 0xffffffff,
-    },
-    {
-        0x00000001, 0x00000003, 0x00000006, 0x00000009,
-        0x00000017, 0x0000003a, 0x00000071, 0x000000a3,
-        0x00000116, 0x00000339, 0x00000677, 0x000009aa,
-        0x00001601, 0x00003903, 0x00007706, 0x0000aa09,
-        0x00010117, 0x0003033a, 0x00060671, 0x000909a3,
-        0x00171616, 0x003a3939, 0x00717777, 0x00a3aaaa,
-        0x01170001, 0x033a0003, 0x06710006, 0x09a30009,
-        0x16160017, 0x3939003a, 0x77770071, 0xaaaa00a3,
-    },
-    {
-        0x00000001, 0x00000003, 0x00000004, 0x0000000a,
-        0x0000001f, 0x0000002e, 0x00000045, 0x000000c9,
-        0x0000011b, 0x000002a4, 0x0000079a, 0x00000b67,
-        0x0000101e, 0x0000302d, 0x00004041, 0x0000a0c3,
-        0x0001f104, 0x0002e28a, 0x000457df, 0x000c9bae,
-        0x0011a105, 0x002a7289, 0x0079e7db, 0x00b6dba4,
-        0x0100011a, 0x030002a7, 0x0400079e, 0x0a000b6d,
-        0x1f001001, 0x2e003003, 0x45004004, 0xc900a00a,
-    },
-};
-/* clang-format on */
-
 // A shuffled, Owen-scrambled Sobol sampler, implemented with the
 // techniques from the paper "Practical Hash-based Owen Scrambling"
 // by Brent Burley, 2020, Journal of Computer Graphics Techniques.
@@ -78,37 +32,25 @@ uint ReversedBitOwen(uint n, uint seed)
     return n;
 }
 
-float SobolBurley(uint revBitIndex, uint dimension, uint scrambleSeed)
+// Second Sobol dimension of a reversed-bit index, without the reversed-bit part of the first one.
+// Its direction numbers are the rows of Pascal's triangle mod 2, (1 + x)^i. Combining them is the same as
+// substituting x + 1 for x in the polynomial made of the index bits, which takes one step for every
+// power of two instead of a loop over all set bits and a table.
+uint SobolDimension1(uint revBitIndex)
 {
-    uint result = 0;
+    uint n = reversebits(revBitIndex);
+    n ^= n >> 16;
+    n ^= (n & 0xff00ff00) >> 8;
+    n ^= (n & 0xf0f0f0f0) >> 4;
+    n ^= (n & 0xcccccccc) >> 2;
+    n ^= (n & 0xaaaaaaaa) >> 1;
+    return n;
+}
 
-    if (dimension == 0)
-    {
-        // Fast-path for dimension 0, which is just Van der corput.
-        // This makes a notable difference in performance since we reuse
-        // dimensions for padding, and dimension 0 is reused the most.
-        result = reversebits(revBitIndex);
-    }
-    else
-    {
-        uint i = 0;
-        while (revBitIndex != 0)
-        {
-            uint j = CountLeadingZeros(revBitIndex);
-            result ^= SobolBurleyTable[dimension][i + j];
-            i += j + 1;
-
-            // We can't do `<<= j + 1` because that can overflow the shift
-            // operator, which doesn't do what we need, at least on x86.
-            revBitIndex <<= j;
-            revBitIndex <<= 1;
-        }
-    }
-
-    // Apply Owen scrambling.
-    result = reversebits(ReversedBitOwen(result, scrambleSeed));
-
-    return UintToFloatExclusive(result);
+// Owen scrambles a Sobol dimension and converts it to [0, 1)
+float SobolBurley(uint sobol, uint scrambleSeed)
+{
+    return UintToFloatExclusive(reversebits(ReversedBitOwen(sobol, scrambleSeed)));
 }
 
 static const uint DIMENSION_AA = 0;
@@ -120,6 +62,7 @@ static const uint DIMENSION_PROBE_JITTER_XY = 5;
 static const uint DIMENSION_PROBE_JITTER_Z = 6;
 static const uint DIMENSION_INDIRECT_BOUNCE = 7; // + bounceIndex, keep last
 
+// Only the first two dimensions are used, more of them are padded. The first is just van der Corput.
 float SobolBurleySample1D(uint index, uint dimensionSet, uint seed, uint shuffledIndexMask)
 {
     seed ^= HashHPUint(dimensionSet);
@@ -127,7 +70,7 @@ float SobolBurleySample1D(uint index, uint dimensionSet, uint seed, uint shuffle
     index = ReversedBitOwen(reversebits(index), seed ^ 0xbff95bfe);
     index &= reversebits(shuffledIndexMask);
 
-    return SobolBurley(index, 0, seed ^ 0x635d5b8d);
+    return SobolBurley(reversebits(index), seed ^ 0x635d5b8d);
 }
 
 float2 SobolBurleySample2D(uint index, uint dimensionSet, uint seed, uint shuffledIndexMask)
@@ -141,8 +84,8 @@ float2 SobolBurleySample2D(uint index, uint dimensionSet, uint seed, uint shuffl
     index = ReversedBitOwen(reversebits(index), seed ^ 0xf8ade99a);
     index &= reversebits(shuffledIndexMask);
 
-    return float2(SobolBurley(index, 0, seed ^ 0xe0aaaf76),
-                  SobolBurley(index, 1, seed ^ 0x94964d4e));
+    return float2(SobolBurley(reversebits(index), seed ^ 0xe0aaaf76),
+                  SobolBurley(SobolDimension1(index), seed ^ 0x94964d4e));
 }
 
 float2 DecorrelateSample2D(float2 xi, uint key)

@@ -31,9 +31,9 @@ struct TriangleAlpha
 
         float4 *mainUV = Push.rt.mainUVs;
 
-        float4 uv0 = mainUV[primitiveID * 3 + 0];
-        float4 uv1 = mainUV[primitiveID * 3 + 1];
-        float4 uv2 = mainUV[primitiveID * 3 + 2];
+        float4 uv0 = LoadFloat4(mainUV, primitiveID * 3 + 0);
+        float4 uv1 = LoadFloat4(mainUV, primitiveID * 3 + 1);
+        float4 uv2 = LoadFloat4(mainUV, primitiveID * 3 + 2);
 
         uint packed = asuint(uv0.z);
         uint textureIndex = packed & 0xFFFFu;
@@ -60,6 +60,13 @@ struct TriangleAlpha
         result.alpha = alpha;
         return result;
     }
+}
+
+// Triangles in the transparent geometry groups, the others are always fully covered
+bool IsTransparent(uint primitiveID)
+{
+    return HAS_TRANSPARENT != 0 &&
+           ((primitiveID >= GEOMETRIES_1_OFFSET && primitiveID < GEOMETRIES_2_OFFSET) || primitiveID >= GEOMETRIES_3_OFFSET);
 }
 
 // Seed for stochastic alpha, derived from the ray so every sample makes a new decision
@@ -177,11 +184,11 @@ bool BVHTraceRay(Ray ray, out Hit hit, bool shadowRay, bool shadowRenderers, boo
             uint relativeIndex = countbits(mask & ~(0xFFFFFFFFu << slotIndex));
             uint childNodeIndex = childNodeBaseIndex + relativeIndex;
 
-            float4 n0 = bvhNodes[childNodeIndex * 5 + 0];
-            float4 n1 = bvhNodes[childNodeIndex * 5 + 1];
-            float4 n2 = bvhNodes[childNodeIndex * 5 + 2];
-            float4 n3 = bvhNodes[childNodeIndex * 5 + 3];
-            float4 n4 = bvhNodes[childNodeIndex * 5 + 4];
+            float4 n0 = LoadFloat4(bvhNodes, childNodeIndex * 5 + 0);
+            float4 n1 = LoadFloat4(bvhNodes, childNodeIndex * 5 + 1);
+            float4 n2 = LoadFloat4(bvhNodes, childNodeIndex * 5 + 2);
+            float4 n3 = LoadFloat4(bvhNodes, childNodeIndex * 5 + 3);
+            float4 n4 = LoadFloat4(bvhNodes, childNodeIndex * 5 + 4);
 
             uint packed = asuint(n0.w);
             int3 ex = (int3(asint(packed)) << int3(24, 16, 8)) >> 24;
@@ -249,9 +256,9 @@ bool BVHTraceRay(Ray ray, out Hit hit, bool shadowRay, bool shadowRenderers, boo
             triGroup.y -= 1u << triangleIndex;
 
             // memory layout: [v2-v0, v1-v0, v0]
-            float4 e1 = bvhTriangles[triAddr + 0];
-            float4 e2 = bvhTriangles[triAddr + 1];
-            float4 v0 = bvhTriangles[triAddr + 2];
+            float4 e1 = LoadFloat4(bvhTriangles, triAddr + 0);
+            float4 e2 = LoadFloat4(bvhTriangles, triAddr + 1);
+            float4 v0 = LoadFloat4(bvhTriangles, triAddr + 2);
 
             if (!shadowRenderers)
             {
@@ -275,10 +282,10 @@ bool BVHTraceRay(Ray ray, out Hit hit, bool shadowRay, bool shadowRenderers, boo
                     if (v >= 0.0 && u + v <= 1.0)
                     {
                         float d = f * dot(e1.xyz, q);
-                        if (d > 0.0 && d < tmax)
+                        if (d > ray.tMin && d < tmax)
                         {
                             [branch]
-                            if (e2.w != 0)
+                            if (HAS_TRANSPARENT != 0 && e2.w != 0)
                             {
                                 uint primitiveID = asuint(v0.w);
 
@@ -327,7 +334,7 @@ bool BVHTraceRay(Ray ray, out Hit hit, bool shadowRay, bool shadowRenderers, boo
     if (tmax < ray.tMax)
     {
         hit.bary = uv;
-        hit.primitiveID = asuint(bvhTriangles[hitTriIndex + 2].w);
+        hit.primitiveID = asuint(LoadFloat4(bvhTriangles, hitTriIndex + 2).w);
         hit.frontFace = hitA > 0.0;
         hit.t = tmax;
         return true;
@@ -394,6 +401,12 @@ float3 QueryShadowTransmittance<let T : uint>(inout RayQuery<T> query)
 {
     float3 transmittance = 1.0;
 
+    if (HAS_TRANSPARENT == 0)
+    {
+        query.Proceed();
+        return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
+    }
+
     while (query.Proceed())
     {
         if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
@@ -440,9 +453,17 @@ bool TraceRayInternal(Ray ray, out Hit hit, bool stochasticAlpha)
         RayQuery query;
         query.TraceRayInline(TopLevelAS, RAY_FLAG_NONE, 0x01, rayDesc);
 
-        while (query.Proceed())
+        if (HAS_TRANSPARENT != 0)
         {
-            QueryHandleAlpha(query, stochasticAlpha, alphaSeed);
+            while (query.Proceed())
+            {
+                QueryHandleAlpha(query, stochasticAlpha, alphaSeed);
+            }
+        }
+        else
+        {
+            // everything is opaque, there are no candidates to look at
+            query.Proceed();
         }
 
         if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
@@ -520,27 +541,6 @@ float3 TraceAnyHit(Ray ray)
     return TraceTransmittance(ray, 0x01, true);
 }
 
-float CalculateTriangleArea(uint primitiveID)
-{
-    uint *indices = Push.rt.indices;
-    Vertex *vertices = Push.rt.vertices;
-    uint i0 = indices[primitiveID * 3 + 0];
-    uint i1 = indices[primitiveID * 3 + 1];
-    uint i2 = indices[primitiveID * 3 + 2];
-
-    float3 p0 = vertices[i0].position;
-    float3 p1 = vertices[i1].position;
-    float3 p2 = vertices[i2].position;
-
-    float3 edge1 = p1 - p0;
-    float3 edge2 = p2 - p0;
-
-    float3 crossProduct = cross(edge1, edge2);
-    float area = 0.5f * length(crossProduct);
-
-    return area;
-}
-
 float3 RandomDirectionInSphere(float2 xi)
 {
     float z = 1.0 - 2.0 * xi.x;
@@ -609,52 +609,60 @@ void AccumulateL2(inout SHProbeL2 previous, uint sampleIndex, float3 color, floa
 // change the direction as much as any other light, and be noisy.
 static const float L1_HORIZON_FADE = 10.0;
 
+void AccumulateL1Lightmap(inout SHProbeL2 previous, float3 color, float3 wi)
+{
+    const float AY0 = 0.25;
+    const float AY1 = 0.50;
+
+    previous.sh[0].xyz += color * AY0;
+
+    // flip Z for Unity
+    float3 L1 = float3(wi.xy, -wi.z) * (Luminance(color) * AY1);
+    previous.sh[3].xyz += L1.x;
+    previous.sh[1].xyz += L1.y;
+    previous.sh[2].xyz += L1.z;
+}
+
+// color of a light without the cosine
 void AccumulateL1LightmapDirect(inout SHProbeL2 previous, float3 color, float3 wi, float3 normalWS)
 {
-    // flip Z for Unity
-    wi.z = -wi.z;
-    normalWS.z = -normalWS.z;
+    float NoL = dot(wi, normalWS);
+    AccumulateL1Lightmap(previous, color * saturate(NoL * L1_HORIZON_FADE), wi);
+}
 
-    float NoL = saturate(dot(wi, normalWS) * L1_HORIZON_FADE);
-    float AY0 = 0.25;
-    float AY1 = 0.50;
-
-    color *= NoL;
-
-    if (NoL > 0.001)
+// color of a cosine weighted direction, the cosine is already canceled out by the pdf
+void AccumulateL1LightmapIndirect(inout SHProbeL2 previous, float3 color, float3 wi, float3 normalWS)
+{
+    float NoL = dot(wi, normalWS);
+    if (NoL > 0.0)
     {
-        previous.sh[0].xyz += color * AY0;
-
-        float luma = Luminance(color);
-
-        previous.sh[3].xyz += luma * wi.x * AY1;
-        previous.sh[1].xyz += luma * wi.y * AY1;
-        previous.sh[2].xyz += luma * wi.z * AY1;
+        // saturate(NoL * L1_HORIZON_FADE) / NoL
+        AccumulateL1Lightmap(previous, color * min(1.0 / NoL, L1_HORIZON_FADE), wi);
     }
 }
 
-void AccumulateL1LightmapIndirect(inout SHProbeL2 previous, float3 color, float3 wi, float3 normalWS)
+// Adds a sample to texel (index) of an RGB buffer. Skips invalid ones, a single NaN would stay there forever.
+void AddToTexel(float *texels, uint index, float3 value)
 {
-    float NoL = saturate(dot(wi, normalWS));
-    color *= 1.0 / NoL;
-
-    // flip Z for Unity
-    wi.z = -wi.z;
-    normalWS.z = -normalWS.z;
-
-    color *= saturate(NoL * L1_HORIZON_FADE);
-
-    float AY0 = 0.25;
-    float AY1 = 0.50;
-    if (NoL > 0.001)
+    if (all(isfinite(value)))
     {
-        previous.sh[0].xyz += color * AY0;
+        texels[index * 3 + 0] += value.x;
+        texels[index * 3 + 1] += value.y;
+        texels[index * 3 + 2] += value.z;
+    }
+}
 
-        float luma = Luminance(color);
-
-        previous.sh[3].xyz += luma * wi.x * AY1;
-        previous.sh[1].xyz += luma * wi.y * AY1;
-        previous.sh[2].xyz += luma * wi.z * AY1;
+// Adds the directional part of a sample, stored after the diffuse of all texels
+void AddDirectional(float *lightmap, uint index, uint texelCount, SHProbeL2 sh, float3 dominantDirection, float sampleScale)
+{
+    if (LIGHTMAP_MODE == LightmapMode::CombinedSH)
+    {
+        AddToTexel(lightmap, index + texelCount, sh.sh[0].xyz * sampleScale);
+        AddToTexel(lightmap, index + texelCount * 2, EncodeCombinedSHL1(sh) * sampleScale);
+    }
+    else if (LIGHTMAP_MODE == LightmapMode::DominantDirection)
+    {
+        AddToTexel(lightmap, index + texelCount, dominantDirection * sampleScale);
     }
 }
 
@@ -697,15 +705,6 @@ float Luminance(float3 rgb)
 static const float MIN_SPHERICAL_SAMPLE_AREA = 3e-4;
 static const float MAX_SPHERICAL_SAMPLE_AREA = 6.22;
 
-float AngleBetween(float3 a, float3 b)
-{
-    if (dot(a, b) < 0.0)
-    {
-        return float.getPi() - 2.0 * asin(saturate(length(a + b) * 0.5));
-    }
-    return 2.0 * asin(saturate(length(b - a) * 0.5));
-}
-
 float SampleLinear(float u, float a, float b)
 {
     if (u == 0.0 && a == 0.0)
@@ -739,13 +738,29 @@ float BilinearPdf(float2 p, float4 w)
                   (1.0 - p.x) * p.y * w.z + p.x * p.y * w.w) / sum;
 }
 
+// Solid angle of a triangle with unit length corners (Van Oosterom and Strackee 1983).
+// The edges are subtracted first, small triangles would lose most of their precision without it.
+float SphericalTriangleArea(float3 a, float3 b, float3 c)
+{
+    float triple = abs(dot(a, cross(b - a, c - a)));
+    return 2.0 * atan2(triple, 1.0 + dot(a, b) + dot(b, c) + dot(c, a));
+}
+
+// 1 - dot(a, b) of unit vectors, also precise for small angles
+float OneMinusDot(float3 a, float3 b)
+{
+    float3 d = a - b;
+    return 0.5 * dot(d, d);
+}
+
 struct SphericalTriangle
 {
     float3 a;
     float3 b;
     float3 c;
-    float3 nab;
-    float alpha;
+    // angle at a
+    float sinAlpha;
+    float cosAlpha;
     float solidAngle;
 
     // solidAngle = 0 if degenerate
@@ -755,63 +770,56 @@ struct SphericalTriangle
         t.a = normalize(p0 - p);
         t.b = normalize(p1 - p);
         t.c = normalize(p2 - p);
-        t.nab = 0.0;
-        t.alpha = 0.0;
+        t.sinAlpha = 0.0;
+        t.cosAlpha = 1.0;
         t.solidAngle = 0.0;
 
-        float3 nab = cross(t.a, t.b);
-        float3 nbc = cross(t.b, t.c);
-        float3 nca = cross(t.c, t.a);
-        if (dot(nab, nab) == 0.0 || dot(nbc, nbc) == 0.0 || dot(nca, nca) == 0.0)
+        // the angle between the planes through a, both cross products have the same length as in
+        // cross(a, b) and cross(a, c)
+        float3 ab = t.b - t.a;
+        float3 ac = t.c - t.a;
+        float y = abs(dot(t.a, cross(ab, ac)));
+        float x = dot(cross(t.a, ab), cross(t.a, ac));
+        float lengthSq = x * x + y * y;
+        if (!(y > 0.0) || !(lengthSq > 0.0))
         {
             return t;
         }
-        nab = normalize(nab);
-        nbc = normalize(nbc);
-        nca = normalize(nca);
 
-        t.nab = nab;
-        t.alpha = AngleBetween(nab, -nca);
-        float beta = AngleBetween(nbc, -nab);
-        float gamma = AngleBetween(nca, -nbc);
-        t.solidAngle = max(t.alpha + beta + gamma - float.getPi(), 0.0);
+        float invLength = rsqrt(lengthSq);
+        t.sinAlpha = y * invLength;
+        t.cosAlpha = x * invLength;
+        t.solidAngle = 2.0 * atan2(y, 1.0 + dot(t.a, t.b) + dot(t.b, t.c) + dot(t.c, t.a));
         return t;
     }
 
     // Bilinear warp weights that approximate the receiver cosine over the sample domain.
+    // Corners below the horizon get the smallest weight, nothing arrives from there.
     float4 CosineWeights(float3 n)
     {
-        float wa = max(0.01, abs(dot(n, a)));
-        float wb = max(0.01, abs(dot(n, b)));
-        float wc = max(0.01, abs(dot(n, c)));
+        float wa = max(0.01, dot(n, a));
+        float wb = max(0.01, dot(n, b));
+        float wc = max(0.01, dot(n, c));
         return float4(wb, wb, wa, wc);
     }
 
     // Sample() input that produces direction w.
     float2 Invert(float3 w)
     {
-        float3 cp = normalize(cross(cross(b, w), cross(c, a)));
+        float3 cp = cross(cross(b, w), cross(c, a));
+        float lengthSq = dot(cp, cp);
+        if (!(lengthSq > 0.0))
+        {
+            return 0.5;
+        }
+        cp *= rsqrt(lengthSq);
         if (dot(cp, a + c) < 0.0)
         {
             cp = -cp;
         }
 
-        float u0 = 0.0;
-        if (dot(a, cp) <= 0.99999847691)
-        {
-            float3 ncpb = cross(cp, b);
-            float3 nacp = cross(a, cp);
-            if (dot(ncpb, ncpb) == 0.0 || dot(nacp, nacp) == 0.0)
-            {
-                return 0.5;
-            }
-            ncpb = normalize(ncpb);
-            nacp = normalize(nacp);
-            float subArea = alpha + AngleBetween(nab, ncpb) + AngleBetween(nacp, -ncpb) - float.getPi();
-            u0 = subArea / solidAngle;
-        }
-
-        float u1 = (1.0 - dot(w, b)) / (1.0 - dot(cp, b));
+        float u0 = SphericalTriangleArea(a, b, cp) / solidAngle;
+        float u1 = OneMinusDot(w, b) / OneMinusDot(cp, b);
         return saturate(float2(u0, u1));
     }
 
@@ -823,21 +831,26 @@ struct SphericalTriangle
     // Returns the direction, uniform in solid angle.
     float3 Sample(float2 xi)
     {
-        float areaPi = lerp(float.getPi(), solidAngle + float.getPi(), xi.x);
+        // find cp on the edge from a to c, so that the area of (a, b, cp) is xi.x * solidAngle
+        float halfArea = 0.5 * xi.x * solidAngle;
+        float s = sin(halfArea);
+        float sinArea = 2.0 * s * cos(halfArea);
+        float oneMinusCosArea = 2.0 * s * s;
+        float cosArea = 1.0 - oneMinusCosArea;
 
-        float cosAlpha = cos(alpha);
-        float sinAlpha = sin(alpha);
-        float sinPhi = sin(areaPi) * cosAlpha - cos(areaPi) * sinAlpha;
-        float cosPhi = cos(areaPi) * cosAlpha + sin(areaPi) * sinAlpha;
-        float k1 = cosPhi + cosAlpha;
-        float k2 = sinPhi - sinAlpha * dot(a, b);
+        // phi = area + pi - alpha, k1 = cosPhi + cosAlpha, k2 = sinPhi - sinAlpha * dot(a, b)
+        float sinPhi = sinAlpha * cosArea - cosAlpha * sinArea;
+        float cosPhi = -(cosAlpha * cosArea + sinAlpha * sinArea);
+        float k1 = cosAlpha * oneMinusCosArea - sinAlpha * sinArea;
+        float k2 = sinAlpha * (OneMinusDot(a, b) - oneMinusCosArea) - cosAlpha * sinArea;
         float cosBp = (k2 + (k2 * cosPhi - k1 * sinPhi) * cosAlpha) / ((k2 * sinPhi + k1 * cosPhi) * sinAlpha);
         cosBp = clamp(cosBp, -1.0, 1.0);
         float sinBp = sqrt(saturate(1.0 - cosBp * cosBp));
         float3 cp = cosBp * a + sinBp * normalize(c - dot(c, a) * a);
 
-        float cosTheta = 1.0 - xi.y * (1.0 - dot(cp, b));
-        float sinTheta = sqrt(saturate(1.0 - cosTheta * cosTheta));
+        float oneMinusCosTheta = xi.y * OneMinusDot(cp, b);
+        float cosTheta = 1.0 - oneMinusCosTheta;
+        float sinTheta = sqrt(saturate(oneMinusCosTheta * (1.0 + cosTheta)));
         return cosTheta * b + sinTheta * normalize(cp - dot(cp, b) * b);
     }
 };
@@ -903,7 +916,9 @@ float TriangleLightPdf(uint primitiveID, float3 positionWS, float3 normalWS, flo
     return distSq / (area * cosLight);
 }
 
-float3 ShadeTriangleLight(uint primitiveID, float3 positionWS, float3 normalWS, float2 xi, float3 throughput, float selectionPmf, out float pdf, out float3 L, bool isLightProbe, ShadowTerminator terminator)
+// Returns 0 if nothing arrives from the sampled direction, both sampling strategies have to agree on that
+// for the MIS weights to be correct
+float3 ShadeTriangleLight(uint primitiveID, float3 positionWS, float3 normalWS, float3 geometricNormalWS, float2 xi, float3 throughput, float selectionPmf, out float pdf, out float3 L, bool isLightProbe, ShadowTerminator terminator)
 {
     pdf = 0.0;
     L = 0.0;
@@ -935,7 +950,7 @@ float3 ShadeTriangleLight(uint primitiveID, float3 positionWS, float3 normalWS, 
         bary = float2(r0 * (1.0 - xi.y), r0 * xi.y);
     }
 
-    Surface emissiveSurface = Surface::Get(primitiveID, bary);
+    Surface emissiveSurface = Surface::Get(v, primitiveID, bary);
 
     float3 positionToLight = emissiveSurface.P - positionWS;
     float distanceSquare = dot(positionToLight, positionToLight);
@@ -944,6 +959,11 @@ float3 ShadeTriangleLight(uint primitiveID, float3 positionWS, float3 normalWS, 
         return 0.0;
     }
     L = positionToLight * rsqrt(distanceSquare);
+
+    if (!isLightProbe && !(dot(normalWS, L) > 0.0 && IsAboveSurface(L, geometricNormalWS)))
+    {
+        return 0.0;
+    }
 
     float cosLight = dot(-L, emissiveSurface.Ng);
     if (!emissiveSurface.backfaceGI && cosLight <= 0.0)
@@ -958,7 +978,7 @@ float3 ShadeTriangleLight(uint primitiveID, float3 positionWS, float3 normalWS, 
     }
     else
     {
-        float area = CalculateTriangleArea(primitiveID);
+        float area = 0.5 * length(cross(p1 - p0, p2 - p0));
         if (abs(cosLight) < 1e-6)
         {
             return 0.0;
@@ -971,24 +991,22 @@ float3 ShadeTriangleLight(uint primitiveID, float3 positionWS, float3 normalWS, 
     float3 lightColor = SampleSurfaceEmission(emissiveSurface) / float.getPi();
     float3 color = lightColor * throughput / pdf;
 
-    Ray shadowRay;
-    shadowRay.P = positionWS;
-    shadowRay.tMin = 0;
-    shadowRay.tMax = max(sqrt(distanceSquare) - 0.001, 0.0001);
-    shadowRay.D = L;
-
-    const float SHADOW_THRESHOLD = 0.001;
-    float visible = any(color > SHADOW_THRESHOLD) ? 1 : 0;
-
-    if (!isLightProbe)
+    [branch]
+    if (IsTransparent(primitiveID))
     {
-        float NoL = dot(normalWS, L);
-        visible *= NoL;
+        // rays only hit the covered part, see TriangleVisible
+        color *= TriangleAlpha::Get(primitiveID, bary).alpha;
     }
 
     [branch]
-    if (visible > 0.0)
+    if (any(color > 0.0))
     {
+        Ray shadowRay;
+        shadowRay.P = positionWS;
+        shadowRay.tMin = 0;
+        shadowRay.tMax = max(sqrt(distanceSquare) - 0.001, 0.0001);
+        shadowRay.D = L;
+
         terminator.OffsetShadowRay(shadowRay, normalWS, L);
         color *= TraceAnyHit(shadowRay);
     }
@@ -1067,6 +1085,30 @@ struct SphericalRectangle
         return solidAngle >= 3e-4;
     }
 
+    // Same as SphericalTriangle::CosineWeights
+    float4 CosineWeights(float3 n)
+    {
+        float3 local = float3(dot(n, x), dot(n, y), dot(n, z));
+        float4 cornersX = float4(x0, x1, x0, x1);
+        float4 cornersY = float4(y0, y0, y1, y1);
+        float4 distSq = cornersX * cornersX + cornersY * cornersY + z0 * z0;
+        return max((cornersX * local.x + cornersY * local.y + z0 * local.z) * rsqrt(distSq), 0.01);
+    }
+
+    // Sample with more samples where the receiver cosine is larger. weight is the solid angle divided by
+    // the density of the sample, positions without a normal (light probes) use the uniform one.
+    float3 SampleCosine(float2 xi, float3 n, bool hasNormal, out float weight)
+    {
+        weight = solidAngle;
+        if (hasNormal)
+        {
+            float4 weights = CosineWeights(n);
+            xi = SampleBilinear(xi, weights);
+            weight /= BilinearPdf(xi, weights);
+        }
+        return Sample(xi);
+    }
+
     // Returns the sampled point on the rectangle, uniform in solid angle.
     float3 Sample(float2 xi)
     {
@@ -1086,8 +1128,49 @@ struct SphericalRectangle
     }
 };
 
+// Cheap test for lights that can't reach the position, no matter which point on them is sampled.
+// With many lights most of them are out of range.
+bool CanLightReach(Light light, float3 right, float3 positionWS, float3 normalWS, bool isLightProbe)
+{
+    LightType ty = light.Type();
+    if (ty == LightType::Directional)
+    {
+        return true;
+    }
+
+    float3 toLight = light.position - positionWS;
+    // how far the light extends above its center along the normal
+    float extent;
+
+    if (ty == LightType::Area || ty == LightType::Disc)
+    {
+        // behind the emitting side
+        if (dot(toLight, light.direction) >= 0.0)
+        {
+            return false;
+        }
+
+        float2 halfSize = ty == LightType::Area ? light.AreaOrCookieSize * 0.5 : light.AreaOrCookieSize.xx;
+        extent = abs(dot(right, normalWS)) * halfSize.x + abs(dot(light.up, normalWS)) * halfSize.y;
+    }
+    else
+    {
+        extent = max(light.ShadowRadiusOrAngle, 0.0);
+
+        float reach = light.range + extent;
+        if (dot(toLight, toLight) > reach * reach)
+        {
+            return false;
+        }
+    }
+
+    return isLightProbe || dot(toLight, normalWS) + extent > 0.0;
+}
+
 float3 ShadeLightDirect(Light light, float3 positionWS, float3 normalWS, float2 xi, float3 throughput, out float3 L, bool isLightProbe, ShadowTerminator terminator)
 {
+    L = 0.0;
+
     Ray shadowRay;
     shadowRay.P = positionWS;
     shadowRay.tMin = 0;
@@ -1099,6 +1182,11 @@ float3 ShadeLightDirect(Light light, float3 positionWS, float3 normalWS, float2 
     float3 fwd = light.direction;
     float3 right = normalize(cross(light.up, fwd));
     float3 up = light.up;
+
+    if (!CanLightReach(light, right, positionWS, normalWS, isLightProbe))
+    {
+        return 0.0;
+    }
 
     LightType ty = light.Type();
 
@@ -1132,8 +1220,7 @@ float3 ShadeLightDirect(Light light, float3 positionWS, float3 normalWS, float2 
             SphericalRectangle rect = SphericalRectangle::Create(positionWS, corner, right, up, size);
             if (rect.UseForSampling())
             {
-                L = rect.Sample(xi);
-                rectSolidAngle = rect.solidAngle;
+                L = rect.SampleCosine(xi, normalWS, !isLightProbe, rectSolidAngle);
                 rectUV = saturate(float2(dot(L - corner, right), dot(L - corner, up)) / max(size, 1e-6));
             }
             else
@@ -1152,15 +1239,25 @@ float3 ShadeLightDirect(Light light, float3 positionWS, float3 normalWS, float2 
             float radius = light.AreaOrCookieSize.x;
             float2 d;
 
-            // Solid angle sample the bounding square. Points outside the disc contribute
-            // nothing, which keeps the estimate unbiased with a bounded weight.
-            float3 corner = light.position - (right + up) * radius;
-            SphericalRectangle rect = SphericalRectangle::Create(positionWS, corner, right, up, 2.0 * radius);
-            if (rect.UseForSampling())
+            // Close to the disc solid angle sample the bounding square. Points outside the disc contribute
+            // nothing, which keeps the estimate unbiased with a bounded weight, but it's a lot noisier than
+            // sampling the disc itself once all of its points are at a similar distance.
+            float3 toCenter = light.position - positionWS;
+            bool near = dot(toCenter, toCenter) < 2.25 * radius * radius;
+
+            SphericalRectangle rect = {};
+            if (near)
             {
-                L = rect.Sample(xi);
+                float3 corner = light.position - (right + up) * radius;
+                rect = SphericalRectangle::Create(positionWS, corner, right, up, 2.0 * radius);
+                near = rect.UseForSampling();
+            }
+
+            if (near)
+            {
+                L = rect.SampleCosine(xi, normalWS, !isLightProbe, rectSolidAngle);
                 d = float2(dot(L - light.position, right), dot(L - light.position, up)) / max(radius, 1e-6);
-                rectSolidAngle = dot(d, d) <= 1.0 ? rect.solidAngle : -1.0;
+                rectSolidAngle = dot(d, d) <= 1.0 ? rectSolidAngle : -1.0;
             }
             else
             {
@@ -1302,7 +1399,7 @@ void CreateSample(uint index, uint sampleIndex, uint sampleCount, out float3 pos
     uint pixelSeed = RNGPixelInit1D(index);
     indexing = BlueNoiseIndexing(pixelSeed, sampleIndex, ~0u, sampleCount, SamplingPattern::BlueNoiseFirst);
 
-    float4 visibility = Push.rt.visibility[index];
+    float4 visibility = LoadFloat4(Push.rt.visibility, index);
     uint flag = asuint(visibility.w);
     bool inPlace = flag == SAMPLE_FIXED_IN_PLACE;
     bool moved = flag != 0u && !inPlace;
@@ -1319,12 +1416,11 @@ void CreateSample(uint index, uint sampleIndex, uint sampleCount, out float3 pos
 
     float2 bary = visibility.xy;
     uint primitiveID = asuint(visibility.z);
+    Vertex v[3] = TriangleVertices(primitiveID);
 
     [branch]
     if (JITTER_BARYCENTRICS > 0 && !inPlace)
     {
-        Vertex[3] v = TriangleVertices(primitiveID);
-
         float2 uv0 = v[0].uv;
         float2 uv1 = v[1].uv;
         float2 uv2 = v[2].uv;
@@ -1366,7 +1462,7 @@ void CreateSample(uint index, uint sampleIndex, uint sampleCount, out float3 pos
     }
 
     bool frontFace = index < BACKFACE_TEXEL_START;
-    Surface surface = Surface::Get(primitiveID, bary, frontFace);
+    Surface surface = Surface::Get(v, primitiveID, bary, frontFace);
     positionWS = RayOffset(surface.P, surface.Ng);
     normalWS = surface.N;
     geometricNormalWS = surface.Ng;

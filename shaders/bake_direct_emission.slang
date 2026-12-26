@@ -67,19 +67,13 @@ void main(uint3 threadID: SV_DispatchThreadID)
         {
             float3 L;
             float pdf = 0.0;
-            float3 current = ShadeTriangleLight(emissivePrimitiveID, positionWS, normalWS, xiLight, throughput, selectionPmf, pdf, L, false, terminator);
+            float3 current = ShadeTriangleLight(emissivePrimitiveID, positionWS, normalWS, geometricNormalWS, xiLight, throughput, selectionPmf, pdf, L, false, terminator);
             float NoL = saturate(dot(L, normalWS));
 
-            // zero below the triangle for both strategies, keeps the MIS weights consistent
-            if (IsAboveSurface(L, geometricNormalWS))
-            {
-                float bsdfPdfL = NoL * invPi;
-
-                current *= MISWeight(pdf, bsdfPdfL);
-                color.rgb += current * NoL;
-                dominantDirection.xyz += L * Luminance(current * NoL * sampleScale);
-                AccumulateL1LightmapDirect(sh, current, L, normalWS);
-            }
+            current *= MISWeight(pdf, NoL * invPi);
+            color.rgb += current * NoL;
+            dominantDirection.xyz += L * Luminance(current * NoL);
+            AccumulateL1LightmapDirect(sh, current, L, normalWS);
         }
     }
 
@@ -124,7 +118,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
 
                 emission *= weight;
                 color.rgb += emission;
-                dominantDirection.xyz += ray.D * Luminance(emission * sampleScale);
+                dominantDirection.xyz += ray.D * Luminance(emission);
                 AccumulateL1LightmapIndirect(sh, emission, ray.D, normalWS);
             }
         }
@@ -133,40 +127,10 @@ void main(uint3 threadID: SV_DispatchThreadID)
     {
         float3 current = SampleSkybox(ray.D);
         color.rgb += current;
-        dominantDirection.xyz += ray.D * Luminance(current * sampleScale);
+        dominantDirection.xyz += ray.D * Luminance(current);
         AccumulateL1LightmapIndirect(sh, current, ray.D, normalWS);
     }
 
-    ValidateSampleColor(color);
-
-    float *lightmap = Push.lightmap;
-
-    lightmap[index * 3 + 0] += color.x * sampleScale;
-    lightmap[index * 3 + 1] += color.y * sampleScale;
-    lightmap[index * 3 + 2] += color.z * sampleScale;
-
-    if (LIGHTMAP_MODE == LightmapMode::CombinedSH)
-    {
-        float3 L0 = sh.sh[0].xyz * sampleScale;
-
-        uint indexL0 = index + Push.compactedCount;
-        lightmap[indexL0 * 3 + 0] += L0.x;
-        lightmap[indexL0 * 3 + 1] += L0.y;
-        lightmap[indexL0 * 3 + 2] += L0.z;
-
-        float3 combinedSH = EncodeCombinedSHL1(sh);
-        combinedSH *= sampleScale;
-
-        uint indexL1 = indexL0 + Push.compactedCount;
-        lightmap[indexL1 * 3 + 0] += combinedSH.x;
-        lightmap[indexL1 * 3 + 1] += combinedSH.y;
-        lightmap[indexL1 * 3 + 2] += combinedSH.z;
-    }
-    else if (LIGHTMAP_MODE == LightmapMode::DominantDirection)
-    {
-        uint indexDir = index + Push.compactedCount;
-        lightmap[indexDir * 3 + 0] += dominantDirection.x;
-        lightmap[indexDir * 3 + 1] += dominantDirection.y;
-        lightmap[indexDir * 3 + 2] += dominantDirection.z;
-    }
+    AddToTexel(Push.lightmap, index, max(color.rgb, 0.0) * sampleScale);
+    AddDirectional(Push.lightmap, index, Push.compactedCount, sh, dominantDirection.xyz, sampleScale);
 }

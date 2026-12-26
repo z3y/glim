@@ -133,16 +133,37 @@ struct Vertex
     }
 };
 
+// Pointers only have the alignment of their components without this. All buffers with float4 data start at an
+// aligned address, and loads that aren't marked as aligned can be split into one for each component.
+float4 LoadFloat4(float4 *data, uint index)
+{
+    return loadAligned<16>(data + index);
+}
+
+Vertex LoadVertex(uint index)
+{
+    // two loads instead of one for each member
+    float4 *data = (float4 *)Push.rt.vertices;
+    float4 a = LoadFloat4(data, index * 2 + 0);
+    float4 b = LoadFloat4(data, index * 2 + 1);
+
+    Vertex v;
+    v.position = a.xyz;
+    v.flags = asuint(a.w);
+    v.normalOctahedron = b.xy;
+    v.uv = b.zw;
+    return v;
+}
+
 Vertex[3] TriangleVertices(uint primitiveID)
 {
     uint *indices = Push.rt.indices;
-    Vertex *vertices = Push.rt.vertices;
 
     uint i0 = indices[primitiveID * 3 + 0];
     uint i1 = indices[primitiveID * 3 + 1];
     uint i2 = indices[primitiveID * 3 + 2];
 
-    return { vertices[i0], vertices[i1], vertices[i2] };
+    return { LoadVertex(i0), LoadVertex(i1), LoadVertex(i2) };
 }
 
 struct Surface
@@ -164,20 +185,19 @@ struct Surface
 
     static Surface Get(uint primitiveID, float2 bary, bool frontFace = true)
     {
+        return Get(TriangleVertices(primitiveID), primitiveID, bary, frontFace);
+    }
+
+    // vertices of primitiveID if they were already loaded
+    static Surface Get(Vertex vertices[3], uint primitiveID, float2 bary, bool frontFace = true)
+    {
         float u = bary.x;
         float v = bary.y;
         float w = 1.0 - u - v;
 
-        uint *indices = Push.rt.indices;
-        Vertex *vertices = Push.rt.vertices;
-
-        uint i0 = indices[primitiveID * 3 + 0];
-        uint i1 = indices[primitiveID * 3 + 1];
-        uint i2 = indices[primitiveID * 3 + 2];
-
-        Vertex v0 = vertices[i0];
-        Vertex v1 = vertices[i1];
-        Vertex v2 = vertices[i2];
+        Vertex v0 = vertices[0];
+        Vertex v1 = vertices[1];
+        Vertex v2 = vertices[2];
 
         float3 p0 = v0.position;
         float3 p1 = v1.position;
@@ -213,7 +233,7 @@ struct Surface
         surface.emissive = v0.Emissive();
         surface.shadowTerminator = v0.ShadowTerminator();
         // stored in the free z of the third main uv entry, see mesh.rs
-        surface.emissionMultiplier = surface.emissive ? Push.rt.mainUVs[primitiveID * 3 + 2].z : 0.0;
+        surface.emissionMultiplier = surface.emissive ? LoadFloat4(Push.rt.mainUVs, primitiveID * 3 + 2).z : 0.0;
         surface.resolution = v0.Resolution();
         surface.coords = clamp(int2(floor(uv * surface.resolution)), 0, int2(surface.resolution) - 1);
         return surface;

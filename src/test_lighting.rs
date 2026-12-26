@@ -1,0 +1,1004 @@
+//! Bakes small scenes with a known result and compares the lightmap and the probes against it, on
+//! hardware ray tracing and on the software BVH. Nothing is loaded from disk, the scenes are built in
+//! code so the expected values can be calculated next to them.
+//!
+//! cargo test --release lighting                                   # correctness
+//! cargo test --release bench_bake -- --ignored --nocapture        # timings of a larger scene
+//! cargo test --release bench_reference -- --ignored --nocapture   # reference for the bench_bake error
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::PI;
+
+    use glam::{Vec2, Vec3, vec2, vec3};
+
+    use crate::job::*;
+    use crate::lights::LightType;
+    use crate::scene::*;
+    use crate::texture2d::encode_r11g11b10;
+    use crate::*;
+
+    /// Square of texels in the lightmap that belongs to one quad or sphere
+    #[derive(Clone, Copy)]
+    struct Cell {
+        x: usize,
+        y: usize,
+        size: usize,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Quad {
+        origin: Vec3,
+        u: Vec3,
+        v: Vec3,
+        cell: Cell,
+    }
+
+    impl Quad {
+        fn point(&self, uv: Vec2) -> Vec3 {
+            self.origin + self.u * uv.x + self.v * uv.y
+        }
+
+        fn normal(&self) -> Vec3 {
+            self.u.cross(self.v).normalize()
+        }
+
+        fn area(&self) -> f32 {
+            self.u.cross(self.v).length()
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Material {
+        albedo: f32,
+        emission: Vec3,
+        alpha: f32,
+        alpha_index: i32,
+        /// alpha blended with `alpha`, or cutout if there is an alpha texture
+        transparent: bool,
+        backface_gi: bool,
+    }
+
+    const DIFFUSE: Material = Material {
+        albedo: 0.0,
+        emission: Vec3::ZERO,
+        alpha: 1.0,
+        alpha_index: -1,
+        transparent: false,
+        backface_gi: false,
+    };
+
+    struct TestScene {
+        config: GlimConfig,
+        resolution: usize,
+        albedo: Vec<u8>,
+        emission: Vec<u8>,
+        positions: Vec<Vec3>,
+        normals: Vec<Vec3>,
+        uvs: Vec<Vec2>,
+        indices: Vec<u32>,
+        materials: Vec<InstanceMaterial>,
+        lights: Vec<Light>,
+        probes: Vec<Vec3>,
+        /// size, pixels
+        alpha_textures: Vec<(u32, Vec<u8>)>,
+        sky: Vec3,
+        // shelf packing, add large cells first
+        shelf: Cell,
+    }
+
+    struct Baked {
+        resolution: usize,
+        diffuse: Vec<[f32; 3]>,
+        probes: Vec<SHProbeL2>,
+    }
+
+    impl Baked {
+        fn texel(&self, cell: Cell, x: usize, y: usize) -> f32 {
+            self.diffuse[(cell.y + y) * self.resolution + cell.x + x][1]
+        }
+
+        fn average(&self, cell: Cell) -> f32 {
+            let mut sum = 0.0;
+            for y in 0..cell.size {
+                for x in 0..cell.size {
+                    sum += self.texel(cell, x, y);
+                }
+            }
+            sum / (cell.size * cell.size) as f32
+        }
+    }
+
+    impl TestScene {
+        fn new(resolution: usize, hardware_rt: bool) -> TestScene {
+            let settings = LightmapSettings {
+                width: resolution as u32,
+                height: resolution as u32,
+                denoise: false,
+                dilate: false,
+                fix_seams: false,
+                discard: false,
+            };
+            let config = GlimConfig {
+                coordinate_system: CoordinateSystem::Default,
+                is_preview: false,
+                vulkan_validation_layers: true,
+                seams_debug: false,
+                hardware_rt,
+                throttle_preview_ms: 0,
+                vulkan_device_index: -1,
+                preview_settings: settings,
+                camera_position: Vec3::ZERO,
+                camera_forward: Vec3::NEG_Z,
+                probe_samples: 512,
+                light_falloff: LightFalloffType::InverseSquare,
+                light_tree: true,
+                direct_light_samples: 128,
+                direct_emission_samples: 256,
+                indirect_samples: 128,
+                bounce_count: 0,
+                lightmap_mode: LightmapMode::DominantDirection,
+                mono_sh_decode: MonoShDecode::Linear,
+                skybox_intensity: 1.0,
+                indirect_intensity: 1.0,
+                lightprobe_deringing: 0.0,
+                emissive_multiplier: 1.0,
+                ao_intensity: 0.0,
+                ao_range: 1.0,
+                coverage_max_samples: 4,
+                coverage_min_threshold: 0.1,
+                antialiasing: true,
+                leak_detection: true,
+            };
+
+            TestScene {
+                config,
+                resolution,
+                albedo: vec![0; resolution * resolution * 4],
+                emission: vec![0; resolution * resolution * 4],
+                positions: Vec::new(),
+                normals: Vec::new(),
+                uvs: Vec::new(),
+                indices: Vec::new(),
+                materials: Vec::new(),
+                lights: Vec::new(),
+                probes: Vec::new(),
+                alpha_textures: Vec::new(),
+                sky: Vec3::ZERO,
+                shelf: Cell {
+                    x: 0,
+                    y: 0,
+                    size: 0,
+                },
+            }
+        }
+
+        fn add_cell(&mut self, size: usize, material: &Material) -> Cell {
+            if self.shelf.x + size > self.resolution {
+                self.shelf.x = 0;
+                self.shelf.y += self.shelf.size;
+                self.shelf.size = 0;
+            }
+            self.shelf.size = self.shelf.size.max(size);
+            let cell = Cell {
+                x: self.shelf.x,
+                y: self.shelf.y,
+                size,
+            };
+            self.shelf.x += size;
+            assert!(cell.y + size <= self.resolution, "lightmap is full");
+
+            let albedo = (material.albedo * 255.0).round() as u8;
+            let e = material.emission;
+            let emission = encode_r11g11b10(e.x, e.y, e.z);
+            for y in cell.y..cell.y + size {
+                for x in cell.x..cell.x + size {
+                    let index = (y * self.resolution + x) * 4;
+                    self.albedo[index..index + 4].copy_from_slice(&[albedo, albedo, albedo, 255]);
+                    self.emission[index..index + 4].copy_from_slice(&emission);
+                }
+            }
+            cell
+        }
+
+        fn lightmap_uv(&self, cell: Cell, uv: Vec2) -> Vec2 {
+            (vec2(cell.x as f32, cell.y as f32) + uv * cell.size as f32) / self.resolution as f32
+        }
+
+        fn add_material(&mut self, index_start: usize, material: &Material) {
+            self.materials.push(InstanceMaterial {
+                index_start: index_start as u32,
+                index_count: (self.indices.len() - index_start) as u32,
+                main_uv_scale: Vec2::ONE,
+                main_uv_offset: Vec2::ZERO,
+                alpha_index: material.alpha_index,
+                cutoff: 0.5,
+                alpha_intensity: material.alpha,
+                transmission: 0.0,
+                backface_gi: material.backface_gi,
+                emissive: material.emission != Vec3::ZERO,
+                transparent: material.transparent,
+                alpha_wrap: false,
+                alpha_blend: material.transparent && material.alpha_index < 0,
+            });
+        }
+
+        /// Faces `u` x `v`
+        fn quad(
+            &mut self,
+            origin: Vec3,
+            u: Vec3,
+            v: Vec3,
+            size: usize,
+            material: Material,
+        ) -> Quad {
+            let cell = self.add_cell(size, &material);
+            let quad = Quad { origin, u, v, cell };
+
+            let base = self.positions.len() as u32;
+            let start = self.indices.len();
+            for uv in [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y] {
+                self.positions.push(quad.point(uv));
+                self.normals.push(quad.normal());
+                self.uvs.push(self.lightmap_uv(cell, uv));
+            }
+            self.indices
+                .extend([0, 1, 2, 0, 2, 3].map(|index| base + index));
+            self.add_material(start, &material);
+            quad
+        }
+
+        fn sphere(
+            &mut self,
+            center: Vec3,
+            radius: f32,
+            segments: u32,
+            size: usize,
+            material: Material,
+        ) {
+            let cell = self.add_cell(size, &material);
+            let base = self.positions.len() as u32;
+            let start = self.indices.len();
+            let columns = segments * 2;
+
+            for y in 0..=segments {
+                for x in 0..=columns {
+                    let uv = vec2(x as f32 / columns as f32, y as f32 / segments as f32);
+                    let (sin_theta, cos_theta) = (uv.y * PI).sin_cos();
+                    let (sin_phi, cos_phi) = (uv.x * 2.0 * PI).sin_cos();
+                    let normal = vec3(sin_theta * cos_phi, cos_theta, sin_theta * sin_phi);
+                    self.positions.push(center + normal * radius);
+                    self.normals.push(normal);
+                    self.uvs.push(self.lightmap_uv(cell, uv));
+                }
+            }
+            for y in 0..segments {
+                for x in 0..columns {
+                    let a = base + y * (columns + 1) + x;
+                    let b = a + columns + 1;
+                    if y > 0 {
+                        self.indices.extend([a, a + 1, b + 1]);
+                    }
+                    if y + 1 < segments {
+                        self.indices.extend([a, b + 1, b]);
+                    }
+                }
+            }
+            self.add_material(start, &material);
+        }
+
+        /// Axis aligned room, the walls face inside
+        fn room(&mut self, min: Vec3, max: Vec3, size: usize, material: Material) -> [Quad; 6] {
+            let d = max - min;
+            let (x, y, z) = (Vec3::X * d.x, Vec3::Y * d.y, Vec3::Z * d.z);
+            [
+                self.quad(min, z, x, size, material),
+                self.quad(min + y, x, z, size, material),
+                self.quad(min, x, y, size, material),
+                self.quad(min + z, y, x, size, material),
+                self.quad(min, y, z, size, material),
+                self.quad(min + x, z, y, size, material),
+            ]
+        }
+
+        fn output_path(&self, name: &str) -> String {
+            let suffix = if self.config.hardware_rt { "hw" } else { "sw" };
+            format!("temp/{name}_{suffix}")
+        }
+
+        fn bake(self, name: &str) -> Baked {
+            let path = self.output_path(name);
+            std::fs::create_dir_all(&path).unwrap();
+            let settings = self.config.preview_settings.clone();
+
+            let app = app_new(self.config, FfiString::new(&path));
+            assert!(!app.is_null());
+            app_add_lightmap_group(
+                app,
+                settings,
+                self.albedo.as_ptr(),
+                self.albedo.len() as u32,
+                self.emission.as_ptr(),
+                self.emission.len() as u32,
+                FfiString::new("0"),
+                FfiString::new("1"),
+                FfiString::new("2"),
+            );
+
+            let mesh = app_add_mesh(
+                app,
+                FfiMesh {
+                    positions: self.positions.as_ptr(),
+                    normals: self.normals.as_ptr(),
+                    tangents: std::ptr::null(),
+                    // used by the alpha textures and the lightmap
+                    uv0: self.uvs.as_ptr(),
+                    uv1: std::ptr::null(),
+                    indices: self.indices.as_ptr(),
+                    vertex_count: self.positions.len() as u32,
+                    index_count: self.indices.len() as u32,
+                },
+            );
+            assert_ne!(mesh, INVALID_MESH);
+
+            for (size, pixels) in &self.alpha_textures {
+                app_add_alpha_texture(app, pixels.as_ptr(), pixels.len() as u32, *size, *size);
+            }
+
+            let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+            let instance = FfiInstance {
+                mesh,
+                lightmap_group: 0,
+                position_matrix: [Vec3::X, Vec3::Y, Vec3::Z, Vec3::ZERO],
+                normal_matrix: axes,
+                tangent_matrix: axes,
+                lightmap_uvs: std::ptr::null(),
+                lightmap_scale: Vec2::ONE,
+                lightmap_offset: Vec2::ZERO,
+                emission_multiplier: 1.0,
+                fix_seams: false,
+                no_shadows: false,
+                shadow_terminator: true,
+            };
+            app_add_instance(
+                app,
+                instance,
+                self.materials.as_ptr(),
+                self.materials.len() as u32,
+            );
+
+            for light in &self.lights {
+                app_add_light(app, *light);
+            }
+            for &probe in &self.probes {
+                app_add_probe(app, probe, 0.0);
+            }
+
+            const SKY_SIZE: usize = 4;
+            let mut sky = Vec::new();
+            for _ in 0..SKY_SIZE * SKY_SIZE * 6 {
+                sky.extend([self.sky.x, self.sky.y, self.sky.z, 1.0]);
+            }
+            app_set_skybox(
+                app,
+                sky.as_ptr(),
+                sky.len() as u32,
+                SKY_SIZE as u32,
+                SKY_SIZE as u32,
+            );
+
+            let job = app_start(app, false);
+            assert_eq!(bake_poll(job).state, JobState::Done);
+            let count = bake_copy_probes(job, std::ptr::null_mut(), 0);
+            let mut probes = vec![SHProbeL2::default(); count as usize];
+            bake_copy_probes(job, probes.as_mut_ptr(), count);
+            bake_free(job);
+
+            Baked {
+                resolution: self.resolution,
+                diffuse: load_exr(&format!("{path}/Lightmap-0_Diffuse.exr")),
+                probes,
+            }
+        }
+    }
+
+    fn load_exr(path: &str) -> Vec<[f32; 3]> {
+        let image = image::open(path).unwrap().to_rgb32f();
+        image.pixels().map(|pixel| pixel.0).collect()
+    }
+
+    fn assert_near(what: &str, value: f32, expected: f32, tolerance: f32) {
+        println!("{what}: {value} expected {expected}");
+        assert!(
+            (value - expected).abs() <= tolerance,
+            "{what} is {value} instead of {expected}"
+        );
+    }
+
+    /// Lightmap value at `p` lit by a one sided quad with a radiance of 1 and nothing in between
+    fn quad_light(p: Vec3, normal: Vec3, light: &Quad, inside: impl Fn(Vec2) -> bool) -> f32 {
+        const STEPS: usize = 200;
+        let mut sum = 0.0;
+        for y in 0..STEPS {
+            for x in 0..STEPS {
+                let uv = (vec2(x as f32, y as f32) + 0.5) / STEPS as f32;
+                if !inside(uv) {
+                    continue;
+                }
+                let d = light.point(uv) - p;
+                let l = d.normalize();
+                let cos = l.dot(normal).max(0.0) * (-l).dot(light.normal()).max(0.0);
+                sum += cos / (PI * d.length_squared());
+            }
+        }
+        sum * light.area() / (STEPS * STEPS) as f32
+    }
+
+    /// Compares every texel of `receiver` with the exact value in its center
+    /// `noise` is the largest error of a single texel, relative to the average
+    fn assert_quad(
+        what: &str,
+        baked: &Baked,
+        receiver: &Quad,
+        noise: f32,
+        expected: impl Fn(Vec3) -> f32,
+    ) {
+        let size = receiver.cell.size;
+        let mut sum = 0.0;
+        let mut expected_sum = 0.0;
+        let mut max_error: f32 = 0.0;
+        for y in 0..size {
+            for x in 0..size {
+                let uv = (vec2(x as f32, y as f32) + 0.5) / size as f32;
+                let value = baked.texel(receiver.cell, x, y);
+                let expected = expected(receiver.point(uv));
+                sum += value;
+                expected_sum += expected;
+                max_error = max_error.max((value - expected).abs());
+            }
+        }
+        let average = expected_sum / (size * size) as f32;
+        println!("{what}: max texel error {max_error}");
+        let value = sum / (size * size) as f32;
+        assert_near(what, value, average, average * 0.005);
+        assert!(
+            max_error <= average * noise,
+            "{what}: max texel error {max_error}"
+        );
+    }
+
+    const FLOOR_NORMAL: Vec3 = Vec3::Y;
+
+    fn floor(scene: &mut TestScene, size: usize) -> Quad {
+        scene.quad(
+            vec3(-1.0, 0.0, -1.0),
+            Vec3::Z * 2.0,
+            Vec3::X * 2.0,
+            size,
+            DIFFUSE,
+        )
+    }
+
+    /// Facing down, centered above the floor
+    fn ceiling_quad(scene: &mut TestScene, height: f32, size: Vec2, material: Material) -> Quad {
+        scene.quad(
+            vec3(-size.x * 0.5, height, -size.y * 0.5),
+            Vec3::X * size.x,
+            Vec3::Z * size.y,
+            16,
+            material,
+        )
+    }
+
+    /// Every surface of a closed room emits 1 and reflects half of the light, so all of them receive
+    /// 1 + albedo + albedo^2 + .. no matter what the room looks like
+    fn lighting_furnace(hardware_rt: bool) {
+        for light_tree in [false, true] {
+            let mut scene = TestScene::new(128, hardware_rt);
+            scene.config.light_tree = light_tree;
+            scene.config.bounce_count = 3;
+            let material = Material {
+                albedo: 0.5,
+                emission: Vec3::ONE,
+                ..DIFFUSE
+            };
+            let walls = scene.room(vec3(-1.0, 0.0, -2.0), vec3(1.5, 1.0, 2.0), 32, material);
+            for i in 0..512 {
+                let p = vec3((i % 8) as f32, (i / 8 % 8) as f32, (i / 64) as f32) / 7.0;
+                scene
+                    .probes
+                    .push(vec3(-0.8, 0.2, -1.8) + p * vec3(2.1, 0.6, 3.6));
+            }
+            let baked = scene.bake(&format!("lighting_furnace_{light_tree}"));
+
+            let albedo = 128.0 / 255.0;
+            let lightmap = 1.0 + albedo + albedo * albedo + albedo * albedo * albedo;
+            for wall in &walls {
+                assert_near("wall", baked.average(wall.cell), lightmap, 0.01);
+            }
+
+            let probes = probe_floats(&baked.probes);
+            for band in 0..9 {
+                let mut sum = 0.0;
+                for probe in probes.chunks_exact(27) {
+                    sum += probe[band * 3];
+                }
+                let expected = if band == 0 {
+                    1.0 + albedo * lightmap
+                } else {
+                    0.0
+                };
+                let what = format!("probe band {band}");
+                assert_near(&what, sum / baked.probes.len() as f32, expected, 0.005);
+            }
+        }
+    }
+
+    fn lighting_lights(hardware_rt: bool) {
+        let area = vec2(1.0, 0.6);
+
+        // close enough that the size of the area lights matters, and far away
+        for height in [0.5, 1.5] {
+            let position = Vec3::Y * height;
+            for ty in [
+                LightType::Directional,
+                LightType::Point,
+                LightType::Spot,
+                LightType::Area,
+                LightType::Disc,
+            ] {
+                let mut scene = TestScene::new(64, hardware_rt);
+                scene.config.direct_emission_samples = 1024;
+                let receiver = floor(&mut scene, 32);
+
+                // pointing down, only the directional light is added with its forward
+                let direction = match ty {
+                    LightType::Directional => vec3(0.6, -0.8, 0.0),
+                    _ => Vec3::Y,
+                };
+                scene.lights.push(Light {
+                    ty,
+                    position,
+                    direction,
+                    up: Vec3::Z,
+                    range: 1000.0,
+                    spot_outer: 170.0,
+                    spot_inner_percent: 99.0,
+                    area_or_cookie_size: match ty {
+                        LightType::Disc => Vec2::splat(0.5),
+                        _ => area,
+                    },
+                    ..Default::default()
+                });
+                let baked = scene.bake(&format!("lighting_{ty:?}_{height}"));
+
+                let rectangle = Quad {
+                    origin: vec3(-area.x * 0.5, height, -area.y * 0.5),
+                    u: Vec3::X * area.x,
+                    v: Vec3::Z * area.y,
+                    cell: receiver.cell,
+                };
+                let square = Quad {
+                    origin: vec3(-0.5, height, -0.5),
+                    u: Vec3::X,
+                    v: Vec3::Z,
+                    cell: receiver.cell,
+                };
+                assert_quad(
+                    &format!("{ty:?} {height}"),
+                    &baked,
+                    &receiver,
+                    0.1,
+                    |p| match ty {
+                        LightType::Directional => 0.8,
+                        LightType::Point | LightType::Spot => {
+                            let d = position - p;
+                            d.normalize().dot(FLOOR_NORMAL) / d.length_squared()
+                        }
+                        LightType::Area => quad_light(p, FLOOR_NORMAL, &rectangle, |_| true),
+                        LightType::Disc => {
+                            quad_light(p, FLOOR_NORMAL, &square, |uv| (uv - 0.5).length() <= 0.5)
+                        }
+                    },
+                );
+            }
+        }
+    }
+
+    fn lighting_emission(hardware_rt: bool) {
+        for light_tree in [false, true] {
+            let mut scene = TestScene::new(64, hardware_rt);
+            scene.config.light_tree = light_tree;
+            scene.config.direct_emission_samples = 1024;
+            let receiver = floor(&mut scene, 32);
+            let material = Material {
+                emission: Vec3::ONE,
+                ..DIFFUSE
+            };
+            let emitter = ceiling_quad(&mut scene, 0.7, vec2(1.0, 0.6), material);
+            let baked = scene.bake(&format!("lighting_emission_{light_tree}"));
+            assert_quad("emission", &baked, &receiver, 0.25, |p| {
+                quad_light(p, FLOOR_NORMAL, &emitter, |_| true)
+            });
+        }
+    }
+
+    /// The light tree and rays that hit the surface have to agree on how much a transparent surface emits
+    fn lighting_transparent_emission(hardware_rt: bool) {
+        for light_tree in [false, true] {
+            let mut scene = TestScene::new(64, hardware_rt);
+            scene.config.light_tree = light_tree;
+            scene.config.direct_emission_samples = 1024;
+            let receiver = floor(&mut scene, 32);
+            let material = Material {
+                emission: Vec3::ONE,
+                transparent: true,
+                alpha: 0.25,
+                ..DIFFUSE
+            };
+            let emitter = ceiling_quad(&mut scene, 0.7, vec2(1.0, 0.6), material);
+            let baked = scene.bake(&format!("lighting_transparent_emission_{light_tree}"));
+            assert_quad("transparent emission", &baked, &receiver, 1.2, |p| {
+                quad_light(p, FLOOR_NORMAL, &emitter, |_| true) * 0.25
+            });
+        }
+    }
+
+    /// Dim lights must not shine through walls
+    fn lighting_blocked_dim_emission(hardware_rt: bool) {
+        let mut scene = TestScene::new(64, hardware_rt);
+        let receiver = floor(&mut scene, 16);
+        ceiling_quad(&mut scene, 0.5, vec2(20.0, 20.0), DIFFUSE);
+        let material = Material {
+            emission: Vec3::splat(0.002),
+            ..DIFFUSE
+        };
+        ceiling_quad(&mut scene, 1.0, vec2(1.0, 1.0), material);
+        scene.probes.push(vec3(0.0, 0.25, 0.0));
+        let baked = scene.bake("lighting_blocked_dim_emission");
+        assert_near("blocked", baked.average(receiver.cell), 0.0, 0.0);
+        assert_near("blocked probe", baked.probes[0].l0.y, 0.0, 0.0);
+    }
+
+    /// Two layers that let through 40% and 50%
+    fn lighting_transmittance(hardware_rt: bool) {
+        let mut scene = TestScene::new(64, hardware_rt);
+        let receiver = floor(&mut scene, 16);
+        for (height, alpha) in [(0.5, 0.6), (0.6, 0.5)] {
+            let material = Material {
+                transparent: true,
+                alpha,
+                backface_gi: true,
+                ..DIFFUSE
+            };
+            ceiling_quad(&mut scene, height, vec2(8.0, 8.0), material);
+        }
+        scene.lights.push(Light {
+            direction: Vec3::NEG_Y,
+            ..Default::default()
+        });
+        scene.sky = Vec3::ONE;
+        let baked = scene.bake("lighting_transmittance");
+        // light and sky, the sky is only hidden by the 8x8 quads
+        assert_near("light and sky", baked.average(receiver.cell), 0.4, 0.02);
+    }
+
+    /// The strongest deringing has a window of 2, where the second band is exactly at the cutoff
+    fn lighting_deringing(hardware_rt: bool) {
+        let mut scene = TestScene::new(32, hardware_rt);
+        floor(&mut scene, 16);
+        scene.config.lightprobe_deringing = 2.0;
+        scene.lights.push(Light {
+            direction: Vec3::NEG_Y,
+            ..Default::default()
+        });
+        scene.probes.push(vec3(0.0, 1.0, 0.0));
+        let baked = scene.bake("lighting_deringing");
+
+        let probe = &baked.probes[0];
+        let window = (2.0 / PI).powi(4);
+        assert_near("L0", probe.l0.y, 0.25, 1e-3);
+        assert_near("L1", probe.l1_1.y, 0.5 * window, 1e-3);
+        assert_near("L2", probe.l20.y, 0.0, 1e-3);
+    }
+
+    /// A mixed light above a wall that covers half of the floor
+    fn lighting_shadowmask(hardware_rt: bool) {
+        let mut scene = TestScene::new(64, hardware_rt);
+        let receiver = floor(&mut scene, 32);
+        scene.quad(
+            vec3(0.0, 0.1, -5.0),
+            Vec3::X * 5.0,
+            Vec3::Z * 10.0,
+            16,
+            DIFFUSE,
+        );
+        for (channel, direction) in [(0, Vec3::NEG_Y), (1, Vec3::Y)] {
+            scene.lights.push(Light {
+                direction,
+                mixed: true,
+                occlusion_channel: channel,
+                ..Default::default()
+            });
+        }
+        scene.probes.push(vec3(-0.5, 0.05, 0.0));
+        scene.probes.push(vec3(0.5, 0.05, 0.0));
+        let resolution = scene.resolution;
+        let path = scene.output_path("lighting_shadowmask");
+        let baked = scene.bake("lighting_shadowmask");
+
+        // mixed lights are not in the lightmap
+        assert_near("lightmap", baked.average(receiver.cell), 0.0, 0.0);
+
+        let mask = image::open(format!("{path}/Lightmap-0_ShadowMask.tga"))
+            .unwrap()
+            .to_rgba8();
+        for y in 1..receiver.cell.size - 1 {
+            for x in 1..receiver.cell.size - 1 {
+                let p =
+                    receiver.point((vec2(x as f32, y as f32) + 0.5) / receiver.cell.size as f32);
+                if p.x.abs() < 0.1 {
+                    continue;
+                }
+                let (x, y) = (receiver.cell.x + x, receiver.cell.y + y);
+                assert!(x < resolution && y < resolution);
+                let lit = if p.x < 0.0 { 255 } else { 0 };
+                assert_eq!(mask.get_pixel(x as u32, y as u32).0[..2], [lit, 0], "{p}");
+            }
+        }
+
+        for (probe, lit) in baked.probes.iter().zip([1.0, 0.0]) {
+            assert_near("probe occlusion", probe.occlusion0, lit, 1e-3);
+            assert_eq!(probe.occlusion_light0, 0);
+            assert_eq!(probe.occlusion_light1, 1);
+        }
+    }
+
+    macro_rules! lighting_tests {
+        ($($name:ident,)*) => {
+            mod hardware {
+                $(#[test] fn $name() { super::$name(true); })*
+            }
+            mod software {
+                $(#[test] fn $name() { super::$name(false); })*
+            }
+        };
+    }
+
+    // separate tests, so they run at the same time
+    lighting_tests! {
+        lighting_furnace,
+        lighting_lights,
+        lighting_emission,
+        lighting_transparent_emission,
+        lighting_blocked_dim_emission,
+        lighting_transmittance,
+        lighting_deringing,
+        lighting_shadowmask,
+    }
+
+    struct Random(u32);
+    impl Random {
+        fn next(&mut self) -> f32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 17;
+            self.0 ^= self.0 << 5;
+            (self.0 >> 8) as f32 / (1 << 24) as f32
+        }
+
+        fn range(&mut self, min: f32, max: f32) -> f32 {
+            min + (max - min) * self.next()
+        }
+    }
+
+    /// A hall with an open roof, smooth spheres, cutout leaves, small emissive quads and every type of
+    /// light, most of them with a short range. Uses all bake shaders except the shadowmask.
+    fn bench_scene(hardware_rt: bool, quality: u32) -> TestScene {
+        let mut scene = TestScene::new(2048, hardware_rt);
+        let config = &mut scene.config;
+        config.vulkan_validation_layers = false;
+        config.direct_light_samples = 32 * quality;
+        config.direct_emission_samples = 64 * quality;
+        config.indirect_samples = 64 * quality;
+        config.probe_samples = 256 * quality;
+        config.bounce_count = 2;
+        config.lightprobe_deringing = 4.0;
+        scene.sky = vec3(0.2, 0.3, 0.5);
+
+        let mut random = Random(0x9E3779B9);
+        let gray = Material {
+            albedo: 0.6,
+            ..DIFFUSE
+        };
+        let size = vec3(24.0, 5.0, 16.0);
+        let (x, y, z) = (Vec3::X * size.x, Vec3::Y * size.y, Vec3::Z * size.z);
+        scene.quad(Vec3::ZERO, z, x, 1024, gray);
+        scene.quad(Vec3::ZERO, x, y, 512, gray);
+        scene.quad(z, y, x, 512, gray);
+        scene.quad(Vec3::ZERO, y, z, 512, gray);
+        scene.quad(x, z, y, 512, gray);
+        // half of the roof
+        scene.quad(y, x * 0.5, z, 512, gray);
+
+        for _ in 0..80 {
+            let radius = random.range(0.2, 0.6);
+            let center = vec3(
+                random.range(1.0, size.x - 1.0),
+                random.range(radius, 3.0),
+                random.range(1.0, size.z - 1.0),
+            );
+            scene.sphere(center, radius, 24, 64, gray);
+        }
+
+        // round leaf
+        const ALPHA_SIZE: u32 = 64;
+        let mut alpha = Vec::new();
+        for y in 0..ALPHA_SIZE {
+            for x in 0..ALPHA_SIZE {
+                let d = (vec2(x as f32, y as f32) + 0.5) / ALPHA_SIZE as f32 - 0.5;
+                alpha.push(if d.length() < 0.45 { 255 } else { 0 });
+            }
+        }
+        scene.alpha_textures.push((ALPHA_SIZE, alpha));
+        let first_leaf = scene.indices.len();
+        for _ in 0..2000 {
+            let center = vec3(
+                random.range(14.0, 22.0),
+                random.range(2.0, 4.5),
+                random.range(4.0, 12.0),
+            );
+            let u = vec3(random.next(), random.next(), random.next()) - 0.5;
+            let u = u.normalize() * 0.3;
+            let v = u.cross(Vec3::Y).normalize() * 0.3;
+            let leaf = Material {
+                transparent: true,
+                backface_gi: true,
+                alpha_index: 0,
+                ..gray
+            };
+            scene.quad(center, u, v, 8, leaf);
+        }
+        // the leaves need uvs over the whole alpha texture, so it's baked into an atlas of the
+        // same layout as the lightmap would be: repeat it with a scale that matches the cells
+        let cells = (scene.resolution / 8) as f32;
+        for material in &mut scene.materials {
+            if material.index_start as usize >= first_leaf {
+                material.main_uv_scale = Vec2::splat(cells);
+                material.alpha_wrap = true;
+            }
+        }
+
+        for i in 0..64 {
+            let center = vec3(
+                random.range(0.5, size.x - 0.5),
+                random.range(0.3, 4.0),
+                random.range(0.5, size.z - 0.5),
+            );
+            let u = vec3(random.next(), random.next(), random.next()) - 0.5;
+            let u = u.normalize() * random.range(0.05, 0.4);
+            let v = u.cross(Vec3::X).normalize() * random.range(0.05, 0.4);
+            let emissive = Material {
+                emission: vec3(1.0 + (i % 3) as f32 * 4.0, 4.0, 1.0 + (i % 5) as f32 * 2.0),
+                backface_gi: i % 4 == 0,
+                ..gray
+            };
+            scene.quad(center, u, v, 8, emissive);
+        }
+
+        for i in 0..40 {
+            let ty = match i {
+                0 => LightType::Directional,
+                1 | 2 => LightType::Area,
+                3 | 4 => LightType::Disc,
+                _ if i % 3 == 0 => LightType::Spot,
+                _ => LightType::Point,
+            };
+            scene.lights.push(Light {
+                ty,
+                position: vec3(
+                    random.range(1.0, size.x - 1.0),
+                    random.range(2.5, 4.5),
+                    random.range(1.0, size.z - 1.0),
+                ),
+                direction: if i == 0 {
+                    vec3(-0.5, -0.8, 0.2).normalize()
+                } else {
+                    Vec3::Y
+                },
+                up: Vec3::Z,
+                range: random.range(3.0, 7.0),
+                color: vec3(random.next(), random.next(), random.next()),
+                shadow_radius_or_angle: if i == 0 { 0.02 } else { 0.05 },
+                spot_outer: 80.0,
+                spot_inner_percent: 60.0,
+                area_or_cookie_size: vec2(0.8, 0.5),
+                ..Default::default()
+            });
+        }
+
+        for x in 0..48 {
+            for y in 0..8 {
+                for z in 0..32 {
+                    let p = vec3(x as f32 / 48.0, y as f32 / 8.0, z as f32 / 32.0);
+                    scene.probes.push(p * size + vec3(0.25, 0.3, 0.25));
+                }
+            }
+        }
+        scene
+    }
+
+    const REFERENCE: &str = "temp/bench_reference.exr";
+    const PROBES_REFERENCE: &str = "temp/bench_reference_probes.bin";
+
+    fn probe_floats(probes: &[SHProbeL2]) -> Vec<f32> {
+        let mut floats = Vec::with_capacity(probes.len() * 27);
+        for p in probes {
+            for band in [
+                p.l0, p.l1_1, p.l10, p.l11, p.l2_2, p.l2_1, p.l20, p.l21, p.l22,
+            ] {
+                floats.extend(band.to_array());
+            }
+        }
+        floats
+    }
+
+    /// Root mean square error, clamped so a few fireflies don't hide everything else
+    fn error(values: &[f32], reference: &[f32]) -> f32 {
+        assert_eq!(values.len(), reference.len());
+        let mut sum = 0.0;
+        for i in 0..values.len() {
+            let d = (values[i] - reference[i]).clamp(-1.0, 1.0) as f64;
+            sum += d * d;
+        }
+        (sum / values.len() as f64).sqrt() as f32
+    }
+
+    fn average(values: &[f32]) -> f64 {
+        values.iter().map(|&v| v as f64).sum::<f64>() / values.len() as f64
+    }
+
+    /// The timings are in the `Benchmarks` line. Compares with the result of bench_reference if there is one
+    #[test]
+    #[ignore]
+    fn bench_bake() {
+        for hardware_rt in [true, false] {
+            println!("hardware_rt: {hardware_rt}");
+            let baked = bench_scene(hardware_rt, 1).bake("bench");
+
+            let probes = probe_floats(&baked.probes);
+            let diffuse = baked.diffuse.as_flattened();
+            println!(
+                "average: lightmap {} probes {}",
+                average(diffuse),
+                average(&probes)
+            );
+            if !std::path::Path::new(REFERENCE).exists() {
+                continue;
+            }
+            let reference = load_exr(REFERENCE);
+            let mut probes_reference = Vec::new();
+            for bytes in std::fs::read(PROBES_REFERENCE).unwrap().chunks_exact(4) {
+                probes_reference.push(f32::from_le_bytes(bytes.try_into().unwrap()));
+            }
+            println!(
+                "error: lightmap {} probes {}, reference average: lightmap {} probes {}",
+                error(diffuse, reference.as_flattened()),
+                error(&probes, &probes_reference),
+                average(reference.as_flattened()),
+                average(&probes_reference)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_reference() {
+        let baked = bench_scene(true, 32).bake("bench_reference");
+        std::fs::copy("temp/bench_reference_hw/Lightmap-0_Diffuse.exr", REFERENCE).unwrap();
+        let mut bytes = Vec::new();
+        for value in probe_floats(&baked.probes) {
+            bytes.extend(value.to_le_bytes());
+        }
+        std::fs::write(PROBES_REFERENCE, bytes).unwrap();
+    }
+}

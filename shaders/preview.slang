@@ -68,7 +68,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
         for (uint lightIndex = 0; lightIndex < Push.lightCount; lightIndex++)
         {
             float3 L;
-            Light light = Push.lights[lightIndex];
+            Light light = LoadLight(Push.lights, lightIndex);
             float2 xi = DecorrelateSample2D(xiLight, lightIndex);
             float3 current = ShadeLightDirect(light, positionWS, normalWS, xi, throughput, L, false, terminator);
             float NoL = saturate(dot(L, normalWS));

@@ -11,6 +11,8 @@ Glim is a GPU lightmapper for Unity: a Rust/Vulkan native library (`src/`, `shad
 ```
 build.bat                               # cargo build --release, then copies glim.dll to unity/Editor (build.sh on Linux)
 cargo test --release test_bake          # run a single test
+cargo test --release lighting_          # small scenes compared with their exact lighting, hardware and software
+cargo test --release bench_bake -- --ignored --nocapture   # GPU timings of a larger scene
 cargo test --release test_job           # starting, cancelling and failing bakes on the render thread
 cargo test --release test_instances     # building the world space meshes
 cargo test --release cwbvh              # BVH unit tests, no GPU needed
@@ -18,6 +20,7 @@ cargo test --release light_probes       # light probe data unit tests, no GPU ne
 ```
 
 - `test_bake` renders `tests/<TEST_NAME>.glb` on the GPU and writes the results to `temp/`. `TEST_NAME` and the sample counts are constants at the top of `src/test.rs`. `test_preview` opens an interactive GLFW window, so avoid a bare `cargo test`.
+- `src/test_lighting.rs` builds its scenes in code. Run the `lighting_` tests after changing a shader. `bench_reference` writes a converged result that `bench_bake` then reports its error against.
 - Unity keeps `glim.dll` loaded, so `build.bat` can't overwrite it while an editor using the package is open.
 - The C# side has no tests. Check it by adding `unity/package.json` to a project as a local package. It has to compile on every version from 2022.3 to the latest Unity 6, on both BIRP and URP.
 
@@ -52,7 +55,7 @@ The library works in a right-handed space. With `CoordinateSystem::Unity`, Z is 
 
 ### Shaders
 
-Each entry point is compiled twice, with `ENABLE_RAY_QUERY` 1 and 0, for hardware ray tracing and the software CWBVH. Changes have to work in both. A new shader needs an entry in `build.rs` and in `ShaderName` in `src/shader.rs`.
+Each entry point is compiled twice, with `ENABLE_RAY_QUERY` 1 and 0, for hardware ray tracing and the software CWBVH. Changes have to work in both. Load `float4` and light data with `LoadFloat4` and `LoadLight`, plain pointer loads are only marked as 4 byte aligned and are slower. A new shader needs an entry in `build.rs` and in `ShaderName` in `src/shader.rs`.
 
 ### Lighting data asset
 

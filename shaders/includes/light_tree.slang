@@ -21,10 +21,10 @@ struct LightTreeNode
 
 LightTreeNode LightTreeLoad(float4 *nodes, uint index)
 {
-    float4 a = nodes[index * 4 + 0];
-    float4 b = nodes[index * 4 + 1];
-    float4 c = nodes[index * 4 + 2];
-    uint4 d = asuint(nodes[index * 4 + 3]);
+    float4 a = LoadFloat4(nodes, index * 4 + 0);
+    float4 b = LoadFloat4(nodes, index * 4 + 1);
+    float4 c = LoadFloat4(nodes, index * 4 + 2);
+    uint4 d = asuint(LoadFloat4(nodes, index * 4 + 3));
 
     LightTreeNode n;
     n.bmin = a.xyz;
@@ -72,12 +72,15 @@ float LightTreeImportance(LightTreeNode node, float3 p, float3 N, bool hasNormal
     float cosW = dot(node.axis, wi);
     float sinW = sqrt(saturate(1.0 - cosW * cosW));
 
+    // cone around the bounding sphere, everything if p is inside
     float cosB = -1.0;
+    float sinB = 0.0;
     if (distSq > radiusSq)
     {
-        cosB = sqrt(saturate(1.0 - radiusSq / distSq));
+        float sinSqB = radiusSq / distSq;
+        sinB = sqrt(sinSqB);
+        cosB = sqrt(1.0 - sinSqB);
     }
-    float sinB = sqrt(saturate(1.0 - cosB * cosB));
 
     float cosO = node.cosThetaO;
     float sinO = sqrt(saturate(1.0 - cosO * cosO));
@@ -108,14 +111,12 @@ bool LightTreeSample(float4 *nodes, float3 p, float3 N, bool hasNormal, float u,
     primitiveID = 0;
     pmf = 0.0;
 
-    uint current = 0;
+    LightTreeNode node = LightTreeLoad(nodes, 0);
     float prob = 1.0;
 
     [loop]
     for (uint depth = 0; depth < LIGHT_TREE_MAX_DEPTH; depth++)
     {
-        LightTreeNode node = LightTreeLoad(nodes, current);
-
         if (node.right == LIGHT_TREE_INVALID)
         {
             primitiveID = node.left;
@@ -140,14 +141,14 @@ bool LightTreeSample(float4 *nodes, float3 p, float3 N, bool hasNormal, float u,
         {
             u = min(u / pl, 0.99999994);
             prob *= pl;
-            current = node.left;
+            node = l;
         }
         else
         {
             float pr = wr / sum;
             u = clamp((u - pl) / pr, 0.0, 0.99999994);
             prob *= pr;
-            current = node.right;
+            node = r;
         }
     }
 
@@ -162,19 +163,19 @@ float LightTreePmf(float4 *nodes, uint *primitiveToLeaf, uint primitiveID, float
         return 0.0;
     }
 
+    LightTreeNode node = LightTreeLoad(nodes, current);
     float pmf = 1.0;
 
     [loop]
     for (uint depth = 0; depth < LIGHT_TREE_MAX_DEPTH; depth++)
     {
-        LightTreeNode node = LightTreeLoad(nodes, current);
         if (node.parent == LIGHT_TREE_INVALID)
         {
             return pmf;
         }
 
-        LightTreeNode parent = LightTreeLoad(nodes, node.parent);
-        uint siblingIndex = (parent.left == current) ? parent.right : parent.left;
+        // children are always added in pairs after the root, see build in light_tree.rs
+        uint siblingIndex = ((current - 1) ^ 1) + 1;
         LightTreeNode sibling = LightTreeLoad(nodes, siblingIndex);
 
         float wc = LightTreeImportance(node, p, N, hasNormal);
@@ -187,6 +188,7 @@ float LightTreePmf(float4 *nodes, uint *primitiveToLeaf, uint primitiveID, float
 
         pmf *= wc / (wc + ws);
         current = node.parent;
+        node = LightTreeLoad(nodes, current);
     }
 
     return 0.0;

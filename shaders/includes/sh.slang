@@ -73,8 +73,15 @@ float Y22(float3 dir)
 // https://www.ppsloan.org/publications/shdering.pdf
 float SHLanczos(float l, float w)
 {
+    // the strongest deringing puts the last band exactly at the cutoff, sin can be slightly negative there
+    if (l >= w)
+    {
+        return 0.0;
+    }
     float v = float.getPi() * l / w;
-    return pow(sin(v) / v, 4.0);
+    float sinc = sin(v) / v;
+    float sincSq = sinc * sinc;
+    return sincSq * sincSq;
 }
 
 // Lanczos window for bands 1 and 2, w <= 0 disables it

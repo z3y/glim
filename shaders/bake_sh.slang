@@ -95,7 +95,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
     Light *lights = Push.lights;
     for (uint lightIndex = 0; lightIndex < lightCount; lightIndex++)
     {
-        Light light = lights[lightIndex];
+        Light light = LoadLight(lights, lightIndex);
         if (light.Mixed())
         {
             uint channel = light.OcclusionChannel();
@@ -143,7 +143,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
             float pdf = 0.0;
             // own key, light indices never reach ~0u
             float2 xi = DecorrelateSample2D(xiLight, ~0u);
-            float3 current = ShadeTriangleLight(emissivePrimitiveID, probePosition, 0.0, xi, throughput, selectionPmf, pdf, L, true, ShadowTerminator::None());
+            float3 current = ShadeTriangleLight(emissivePrimitiveID, probePosition, 0.0, 0.0, xi, throughput, selectionPmf, pdf, L, true, ShadowTerminator::None());
             current *= MISWeight(pdf, bsdfPdf);
             AccumulateL2(probe, sampleIndex, current * sampleScale, L);
         }
@@ -206,7 +206,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
 
                 for (uint lightIndex = Push.mixedStart; lightIndex < Push.mixedEnd; lightIndex++)
                 {
-                    Light light = lights[lightIndex];
+                    Light light = LoadLight(lights, lightIndex);
                     if (!light.Mixed())
                     {
                         continue;

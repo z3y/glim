@@ -69,6 +69,7 @@ mod sh;
 mod shader;
 mod skybox;
 mod test;
+mod test_lighting;
 mod texture2d;
 mod texture_array;
 mod vulkan_cmd;
@@ -609,12 +610,17 @@ fn initialize_render(app: &mut Glim) {
         offset += tri_count;
     }
 
+    let has_transparent = app
+        .meshes
+        .iter()
+        .any(|mesh| mesh.transparent && !mesh.indices.is_empty());
+
     app.constants = SpecializationConstants {
         hardware_rt: use_ray_query as u32,
         light_falloff_type: config.light_falloff as u32,
         jitter_barycentrics: app.config.antialiasing as u32,
         emissive_triangles_count: app.emissive_triangles_count,
-        pad0: 0,
+        has_transparent: has_transparent as u32,
         lightmap_group_count: app.groups.len() as u32,
         lightmap_mode: config.lightmap_mode as u32,
         coordinate_system: app.config.coordinate_system as u32,

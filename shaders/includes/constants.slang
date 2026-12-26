@@ -13,7 +13,7 @@ const uint JITTER_BARYCENTRICS;
 const uint EMISSIVE_TRIANGLES_COUNT;
 
 [vk::constant_id(4)]
-const uint CONSTANT_PAD0;
+const uint HAS_TRANSPARENT; // 0 if there are no transparent triangles
 
 [vk::constant_id(5)]
 const uint LIGHTMAP_GROUP_COUNT;

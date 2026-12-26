@@ -54,7 +54,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
     Light *lights = Push.lights;
     for (uint lightIndex = lightsStart; lightIndex < lightsCount; lightIndex++)
     {
-        Light light = lights[lightIndex];
+        Light light = LoadLight(lights, lightIndex);
 
         uint channel = light.OcclusionChannel();
         bool shadows = light.CastShadows();

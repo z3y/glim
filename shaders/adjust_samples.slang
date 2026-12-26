@@ -38,7 +38,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
         return;
     }
 
-    float4 visibility = Push.visibility[index];
+    float4 visibility = LoadFloat4(Push.visibility, index);
 
     float2 bary = visibility.xy;
     uint primitiveID = asuint(visibility.z);
@@ -110,7 +110,8 @@ void main(uint3 threadID: SV_DispatchThreadID)
     float bestT = float ::maxValue;
     uint bestPrim = 0;
     float2 bestBary = 0;
-    if (Push.leakDetection > 0)
+    // without an area in the lightmap there are no directions to trace
+    if (Push.leakDetection > 0 && invDetSigned != 0.0)
     {
         [loop]
         for (int i = 0; i < 8; i++)
@@ -142,7 +143,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
                 }
                 else
                 {
-                    if (!hit.frontFace && hit.t < bestT)
+                    if (hit.t < bestT)
                     {
                         moved = true;
                         bestT = hit.t;

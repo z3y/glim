@@ -107,7 +107,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
 
                 // the bounce buffer stays unscaled, INDIRECT_INTENSITY only applies to the lightmap output
                 float3 scaled = current * INDIRECT_INTENSITY;
-                dominantDirection.xyz += ray.D * Luminance(scaled * sampleScale);
+                dominantDirection.xyz += ray.D * Luminance(scaled);
 
                 AccumulateL1LightmapIndirect(sh, scaled, ray.D, normalWS);
             }
@@ -134,30 +134,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
 
     float *lightmap = Push.lightmap;
 
-    if (LIGHTMAP_MODE == LightmapMode::CombinedSH)
-    {
-        float3 L0 = sh.sh[0].xyz * sampleScale;
-
-        uint indexL0 = index + Push.compactedCount;
-        lightmap[indexL0 * 3 + 0] += L0.x;
-        lightmap[indexL0 * 3 + 1] += L0.y;
-        lightmap[indexL0 * 3 + 2] += L0.z;
-
-        float3 combinedSH = EncodeCombinedSHL1(sh);
-        combinedSH *= sampleScale;
-
-        uint indexL1 = indexL0 + Push.compactedCount;
-        lightmap[indexL1 * 3 + 0] += combinedSH.x;
-        lightmap[indexL1 * 3 + 1] += combinedSH.y;
-        lightmap[indexL1 * 3 + 2] += combinedSH.z;
-    }
-    else if (LIGHTMAP_MODE == LightmapMode::DominantDirection)
-    {
-        uint indexDir = index + Push.compactedCount;
-        lightmap[indexDir * 3 + 0] += dominantDirection.x;
-        lightmap[indexDir * 3 + 1] += dominantDirection.y;
-        lightmap[indexDir * 3 + 2] += dominantDirection.z;
-    }
+    AddDirectional(lightmap, index, Push.compactedCount, sh, dominantDirection.xyz, sampleScale);
 
     bool last = Push.sampleIndex == (Push.maxSamples - 1);
     [branch]

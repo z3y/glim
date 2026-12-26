@@ -711,8 +711,8 @@ fn f32_to_ufloat(value: f32, mantissa_bits: u32) -> u32 {
     // Normalized case
     let mut mantissa = round_shift(full_mantissa, shift as u32);
 
-    // Rounding may have carried the mantissa into the next power of two
-    if mantissa > mantissa_mask as u64 {
+    // The leading 1 is still included, rounding may have carried it into the next power of two
+    if mantissa > (mantissa_mask as u64) * 2 + 1 {
         mantissa = 0;
         exp += 1;
         if exp >= MAX_EXP {

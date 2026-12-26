@@ -48,6 +48,12 @@ struct Light
     }
 };
 
+// see LoadFloat4
+Light LoadLight(Light *lights, uint index)
+{
+    return loadAligned<16>(lights + index);
+}
+
 void CreateOrthoBasis(float3 n, out float3 b1, out float3 b2)
 {
     float s = (n.z >= 0.0) ? 1.0 : -1.0;
@@ -129,11 +135,8 @@ float3 RandomPointOnOrientedDisk(float3 center, float radius, float3 positionWS,
     float distToCenter = length(centerToSurface);
     float3 lightForward = centerToSurface / max(1e-5, distToCenter);
 
-    float3 lightRight = normalize(cross(float3(0.0, 1.0, 0.0), lightForward));
-    if (abs(lightForward.y) > 0.99)
-    {
-        lightRight = normalize(cross(float3(1.0, 0.0, 0.0), lightForward));
-    }
+    float3 axis = abs(lightForward.y) > 0.99 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
+    float3 lightRight = normalize(cross(axis, lightForward));
     float3 lightUp = cross(lightForward, lightRight);
 
     float2 diskPoint = SampleDiskConcentric(xi);

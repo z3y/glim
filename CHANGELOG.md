@@ -24,6 +24,10 @@
   - They were too dark before, and now also use the range, falloff and inner spot angle of the light
   - Added support for disc lights
   - Fixed the color temperature being ignored
+- Baking on the GPU is faster, around 15% with hardware ray tracing and 5% with the software BVH, more in scenes with many lights
+- Less noise from area and disc lights with the same sample count, especially from disc lights that aren't very close
+- Fixed dim emissive surfaces shining through walls
+- Fixed transparent emissive surfaces being as bright as opaque ones
 - Fixed one mesh with infinite UVs shrinking all the other objects in the lightmap group to nothing
 - Fixed a possible crash when closing the preview
 - Fixed bakes not cancelling while baking shadowmasks

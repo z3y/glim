@@ -84,7 +84,7 @@ pub struct SpecializationConstants {
     pub jitter_barycentrics: u32,      // 2
     pub emissive_triangles_count: u32, // 3
 
-    pub pad0: u32,                 // 4
+    pub has_transparent: u32,      // 4
     pub lightmap_group_count: u32, // 5
     pub lightmap_mode: u32,        // 6
     pub coordinate_system: u32,    // 7
