@@ -571,6 +571,9 @@ mod tests {
             lightmap_uvs: std::ptr::null(),
             lightmap_scale: Vec2::ONE,
             lightmap_offset: Vec2::ZERO,
+            output_uvs: std::ptr::null(),
+            output_scale: Vec2::ONE,
+            output_offset: Vec2::ZERO,
             emission_multiplier: 0.0,
             fix_seams: true,
             no_shadows: false,
@@ -745,7 +748,7 @@ mod tests {
 
         for (i, chart) in packer.charts().iter().enumerate() {
             let file_name = format!("temp/char{}.bmp", i);
-            println!("scale_offset {:#?}", packer.get_scale_offset(i));
+            println!("scale_offset {:#?}", packer.get_scale_offset(i, false));
             chart.bitmap().save_bmp(&file_name);
         }
 

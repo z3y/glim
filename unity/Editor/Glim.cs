@@ -25,7 +25,7 @@ namespace Glim
         public string directionalGuid = GUID.Generate().ToString();
         public string shadowmaskGuid = GUID.Generate().ToString();
 
-        public BakeContextGroup(GlimLightmapGroup group, IList<Renderer> renderers)
+        public BakeContextGroup(GlimLightmapGroup group, IList<Renderer> renderers, Dictionary<Renderer, OutputUVs> outputUVs)
         {
             groupAsset = group;
 
@@ -40,8 +40,8 @@ namespace Glim
 
             // The two atlases are independent, so issue both readbacks before blocking on
             // either and let them overlap rather than stalling on each in turn.
-            var albedoRequest = metaAlbedo.CreateAtlas(renderers, MetaTexture.AtlasType.Albedo, conservativeMeshes);
-            var emissionRequest = metaEmission.CreateAtlas(renderers, MetaTexture.AtlasType.Emission, conservativeMeshes);
+            var albedoRequest = metaAlbedo.CreateAtlas(renderers, MetaTexture.AtlasType.Albedo, conservativeMeshes, outputUVs);
+            var emissionRequest = metaEmission.CreateAtlas(renderers, MetaTexture.AtlasType.Emission, conservativeMeshes, outputUVs);
 
             albedoRequest.WaitForCompletion();
             emissionRequest.WaitForCompletion();
@@ -537,6 +537,8 @@ namespace Glim
             foreach (var (lightmapGroup, renderers) in groupMap)
             {
                 var rendererArray = renderers.ToArray();
+                // renderers with collapsed charts, they get these after the export
+                var outputUVs = new Dictionary<Renderer, OutputUVs>();
 
                 // var hashData = new uint[4];
                 // hashData[0] = (uint)lightmapGroup.resolution;
@@ -561,7 +563,7 @@ namespace Glim
 
                         float worldScaleExponent = lightmapGroup.scaleExponent;
                         bool split = lightmapGroup.packingType == UVPackingType.SplitCharts;
-                        var packer = UVPacking.uvpacker_create(lightmapGroup.Width, lightmapGroup.Height, lightmapGroup.packingIterations, split, worldScaleExponent);
+                        var packer = UVPacking.uvpacker_create(lightmapGroup.Width, lightmapGroup.Height, lightmapGroup.packingIterations, split, lightmapGroup.collapseCharts, worldScaleExponent);
                         string progressTitle = $"Packing UVs (group {groupIndex + 1}/{groupMap.Count})";
                         try
                         {
@@ -635,9 +637,11 @@ namespace Glim
 
                                 if (r is MeshRenderer mr)
                                 {
+                                    bool collapsed = UVPacking.uvpacker_has_collapsed_charts(packer, (uint)rendererIndex);
+
                                     if (rendererSplit[rendererIndex])
                                     {
-                                        var uvs = UVPacking.GetMeshUvs(packer, (uint)rendererIndex);
+                                        var uvs = UVPacking.GetMeshUvs(packer, (uint)rendererIndex, true);
                                         if (uvs != null)
                                         {
                                             var mf = r.GetComponent<MeshFilter>();
@@ -651,6 +655,15 @@ namespace Glim
                                             mr.enlightenVertexStream = clone;
                                             mr.additionalVertexStreams = null;
                                             r.lightmapScaleOffset = new Vector4(1, 1, 0, 0);
+
+                                            if (collapsed)
+                                            {
+                                                outputUVs[r] = new OutputUVs
+                                                {
+                                                    uvs = UVPacking.GetMeshUvs(packer, (uint)rendererIndex, false),
+                                                    scaleOffset = r.lightmapScaleOffset,
+                                                };
+                                            }
                                         }
                                         else
                                         {
@@ -662,8 +675,16 @@ namespace Glim
                                         mr.enlightenVertexStream = null;
                                         mr.additionalVertexStreams = null;
 
-                                        var so = UVPacking.uvpacker_get_scale_offset(packer, (uint)rendererIndex);
+                                        var so = UVPacking.uvpacker_get_scale_offset(packer, (uint)rendererIndex, true);
                                         mr.lightmapScaleOffset = so;
+
+                                        if (collapsed)
+                                        {
+                                            outputUVs[r] = new OutputUVs
+                                            {
+                                                scaleOffset = UVPacking.uvpacker_get_scale_offset(packer, (uint)rendererIndex, false),
+                                            };
+                                        }
                                     }
                                     EditorUtility.SetDirty(mr);
                                 }
@@ -701,6 +722,19 @@ namespace Glim
                 // {
                 //     Bake.bakeMessages.AppendLine($"Group {groupIndex} using cached lightmap UVs");
                 // }
+
+                groups.Add(new BakeContextGroup(lightmapGroup, rendererArray, outputUVs));
+                exporter.AddRenderers(rendererArray, groupIndex, outputUVs);
+
+                // everything that needs the area of collapsed charts is exported
+                foreach (var (renderer, output) in outputUVs)
+                {
+                    if (output.uvs != null)
+                    {
+                        ((MeshRenderer)renderer).enlightenVertexStream.uv2 = output.uvs;
+                    }
+                    renderer.lightmapScaleOffset = output.scaleOffset;
+                }
 
                 // lower LODs aren't baked, they use the LOD0 lightmap and scale offset
                 var savedRenderers = new List<MeshRenderer>(rendererArray);
@@ -769,8 +803,6 @@ namespace Glim
                     mrDataOffset = rendererData.arraySize;
                 }
 
-                groups.Add(new BakeContextGroup(lightmapGroup, rendererArray));
-                exporter.AddRenderers(rendererArray, groupIndex);
                 groupIndex++;
             }
 

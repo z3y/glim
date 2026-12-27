@@ -1,5 +1,12 @@
 # [Glim](https://github.com/z3y/glim)
 
+# Unreleased
+
+- Added Collapse Charts to the lightmap group, off by default. Charts that are up to 1 texel wide or high at the current packing scale are packed as a single row, column or texel without any margin
+  - The collapsed axis is constant in the center of its texel, where the bilinear weights of the texels around it are 0. The other axis is scaled so both ends are in the center of a texel, which means that only baked texels are read. Strips with gaps are not collapsed
+  - The lightmap is baked with different UVs, where collapsed charts are stretched over the texel, triangles without an area have no texels to bake. Fix Seams uses the final ones, its bilinear taps would change the charts next to it otherwise
+  - Dilate doesn't fill the margin of other charts from collapsed ones, and the jittered albedo and emission passes are skipped for renderers that have them
+
 # v0.18.0
 
 - Baking lightmaps takes around 30% less time than v0.17.0 with the same settings, and 35-40% less with dense geometry

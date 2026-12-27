@@ -49,6 +49,12 @@ pub struct FfiInstance {
     pub lightmap_scale: Vec2,
     pub lightmap_offset: Vec2,
 
+    /// Lightmap uvs that are used after the bake, only different for collapsed charts of the UV packer.
+    /// `lightmap_uvs` or the ones from the mesh are used if it's null, with this scale and offset.
+    pub output_uvs: *const Vec2,
+    pub output_scale: Vec2,
+    pub output_offset: Vec2,
+
     /// scales the emission of this mesh, on top of the global emissive multiplier
     pub emission_multiplier: f32,
 
@@ -98,9 +104,19 @@ struct Instance {
     data: FfiInstance,
     /// copy of `FfiInstance::lightmap_uvs`, empty if it uses the ones from the mesh
     lightmap_uvs: Vec<Vec2>,
+    /// copy of `FfiInstance::output_uvs`
+    output_uvs: Vec<Vec2>,
     /// range in `Scene::materials`
     materials_start: usize,
     materials_count: usize,
+}
+
+impl Instance {
+    fn has_output_uvs(&self) -> bool {
+        !self.output_uvs.is_empty()
+            || self.data.output_scale != self.data.lightmap_scale
+            || self.data.output_offset != self.data.lightmap_offset
+    }
 }
 
 #[derive(Default)]
@@ -211,7 +227,11 @@ pub fn build_meshes(app: &mut Glim) {
             vertex_counts[variant] += index_count.min(mesh.positions.len());
         }
     }
+    let has_output_uvs = scene.instances.iter().any(|x| x.has_output_uvs());
     for i in 0..index_counts.len() {
+        if has_output_uvs {
+            app.meshes[i].output_uvs.reserve_exact(vertex_counts[i]);
+        }
         app.meshes[i].indices.reserve_exact(index_counts[i]);
         app.meshes[i].main_uvs.reserve_exact(index_counts[i]);
         app.meshes[i].vertices.reserve_exact(vertex_counts[i]);
@@ -241,6 +261,12 @@ pub fn build_meshes(app: &mut Glim) {
             &mesh.uv1
         } else {
             &mesh.uv0
+        };
+
+        let output_uvs = if !instance.output_uvs.is_empty() {
+            &instance.output_uvs
+        } else {
+            lightmap_uvs
         };
 
         let matrix = &data.position_matrix;
@@ -302,6 +328,11 @@ pub fn build_meshes(app: &mut Glim) {
                         resolution,
                         flags,
                     ));
+                    if has_output_uvs {
+                        target
+                            .output_uvs
+                            .push(output_uvs[vertex] * data.output_scale + data.output_offset);
+                    }
                 }
 
                 for corner in 0..3 {
@@ -397,10 +428,12 @@ pub extern "C" fn app_add_instance(
         }
 
         let lightmap_uvs = unsafe { copy_attribute(instance.lightmap_uvs, mesh.positions.len()) };
+        let output_uvs = unsafe { copy_attribute(instance.output_uvs, mesh.positions.len()) };
 
         scene.instances.push(Instance {
             data: instance,
             lightmap_uvs,
+            output_uvs,
             materials_start: scene.materials.len(),
             materials_count: materials.len(),
         });

@@ -14,6 +14,7 @@ mod tests {
 
     use crate::job::*;
     use crate::lights::LightType;
+    use crate::pack::UVPacker;
     use crate::scene::*;
     use crate::texture2d::encode_r11g11b10;
     use crate::*;
@@ -76,6 +77,8 @@ mod tests {
         positions: Vec<Vec3>,
         normals: Vec<Vec3>,
         uvs: Vec<Vec2>,
+        // only different from `uvs` with collapsed charts
+        output_uvs: Vec<Vec2>,
         indices: Vec<u32>,
         materials: Vec<InstanceMaterial>,
         lights: Vec<Light>,
@@ -159,6 +162,7 @@ mod tests {
                 positions: Vec::new(),
                 normals: Vec::new(),
                 uvs: Vec::new(),
+                output_uvs: Vec::new(),
                 indices: Vec::new(),
                 materials: Vec::new(),
                 lights: Vec::new(),
@@ -310,6 +314,7 @@ mod tests {
             let path = self.output_path(name);
             std::fs::create_dir_all(&path).unwrap();
             let settings = self.config.preview_settings.clone();
+            let fix_seams = settings.fix_seams;
 
             let app = app_new(self.config, FfiString::new(&path));
             assert!(!app.is_null());
@@ -353,8 +358,15 @@ mod tests {
                 lightmap_uvs: std::ptr::null(),
                 lightmap_scale: Vec2::ONE,
                 lightmap_offset: Vec2::ZERO,
+                output_uvs: if self.output_uvs.is_empty() {
+                    std::ptr::null()
+                } else {
+                    self.output_uvs.as_ptr()
+                },
+                output_scale: Vec2::ONE,
+                output_offset: Vec2::ZERO,
                 emission_multiplier: 1.0,
-                fix_seams: false,
+                fix_seams,
                 no_shadows: false,
                 shadow_terminator: true,
             };
@@ -1060,6 +1072,98 @@ mod tests {
         }
     }
 
+    /// Thin strips packed into single rows and columns right next to each other. Each one faces a
+    /// different direction, so any light that leaks between them changes the result.
+    fn lighting_collapsed_charts(hardware_rt: bool) {
+        const SIZE: usize = 64;
+        const STRIPS: usize = 100;
+
+        let mut scene = TestScene::new(SIZE, hardware_rt);
+        scene.config.preview_settings.dilate = true;
+        scene.config.preview_settings.fix_seams = true;
+        sun_from_above(&mut scene);
+
+        let mut packer = UVPacker::new(SIZE as u32, SIZE as u32, 10, true, 1.0);
+        packer.collapse_charts = true;
+
+        // both parts of a strip share an edge, so it's a seam
+        for i in 0..STRIPS * 2 {
+            let strip = i / 2;
+            let angle = (strip * 37 % STRIPS) as f32 / STRIPS as f32 * 1.4;
+            let origin = vec3((strip % 10) as f32 * 2.0, 0.0, (strip / 10) as f32 * 4.0);
+            let across = vec3(angle.cos(), angle.sin(), 0.0) * 0.02;
+            let along = match strip % 3 {
+                0 => Vec3::Z * 0.01,
+                _ => Vec3::Z * 2.0,
+            };
+            // some charts are large enough to keep their margin
+            let across = if strip % 7 == 0 { across * 20.0 } else { across };
+            let base = scene.positions.len() as u32;
+            for uv in [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y] {
+                let offset = uv.x + (i % 2) as f32;
+                scene
+                    .positions
+                    .push(origin + across * offset + along * uv.y);
+                scene.normals.push(along.cross(across).normalize());
+                // some are horizontal
+                let source = vec2(offset * across.length() + i as f32 * 0.001, uv.y * along.z);
+                let uv = if strip % 2 == 0 { source } else { vec2(source.y, source.x) };
+                scene.uvs.push(uv);
+            }
+            scene
+                .indices
+                .extend([0, 2, 1, 0, 3, 2].map(|index| base + index));
+        }
+        scene.add_material(0, &DIFFUSE);
+
+        packer.add_mesh(
+            &scene.positions,
+            &scene.uvs,
+            &scene.indices,
+            1.0,
+            0,
+            None,
+        );
+        assert!(packer.pack());
+        assert!(packer.has_collapsed_charts(0));
+
+        let count = scene.uvs.len();
+        let mut output_uvs = vec![Vec2::ZERO; count];
+        assert!(packer.get_mesh_uvs(0, false, &mut output_uvs));
+        assert!(packer.get_mesh_uvs(0, true, &mut scene.uvs));
+        scene.output_uvs = output_uvs.clone();
+
+        let normals = scene.normals.clone();
+        let baked = scene.bake("lighting_collapsed_charts");
+
+        let sample = |uv: Vec2| -> f32 {
+            let p = uv * SIZE as f32 - 0.5;
+            let f = p - p.floor();
+            let mut sum = 0.0;
+            for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let weight = (vec2(x as f32, y as f32) - 1.0 + f).abs();
+                let tx = (p.x.floor() as i32 + x).clamp(0, SIZE as i32 - 1) as usize;
+                let ty = (p.y.floor() as i32 + y).clamp(0, SIZE as i32 - 1) as usize;
+                sum += baked.diffuse[ty * SIZE + tx][1] * weight.x * weight.y;
+            }
+            sum
+        };
+
+        let mut brightest = 0.0f32;
+        for i in 0..count {
+            brightest = brightest.max(sample(output_uvs[i]) / normals[i].y);
+        }
+        assert!(brightest > 0.0);
+        for i in 0..count {
+            let expected = normals[i].y * brightest;
+            let value = sample(output_uvs[i]);
+            assert!(
+                (value - expected).abs() < 0.01 * brightest,
+                "vertex {i} is {value} instead of {expected}"
+            );
+        }
+    }
+
     macro_rules! lighting_tests {
         ($($name:ident,)*) => {
             mod hardware {
@@ -1075,6 +1179,7 @@ mod tests {
     lighting_tests! {
         lighting_furnace,
         lighting_unity_rows,
+        lighting_collapsed_charts,
         lighting_lights,
         lighting_emission,
         lighting_transparent_emission,
