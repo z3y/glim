@@ -396,6 +396,7 @@ pub struct UVPacker {
     pub collapse_charts: bool,
     world_scale_exponent: f32,
     coverage: f32,
+    packing_scale: f32,
     iterations: u32,
 }
 
@@ -415,6 +416,7 @@ impl UVPacker {
             height,
             area: width as f64 * height as f64,
             coverage: 0.0,
+            packing_scale: 0.0,
             iterations: iterations.max(MIN_ITERATIONS),
             split_charts,
             collapse_charts: false,
@@ -624,6 +626,8 @@ impl UVPacker {
             return false;
         };
 
+        self.packing_scale = best_scale;
+
         // the last scale that was tried isn't always the best one
         let collapse = self.collapse_charts;
         self.charts
@@ -798,6 +802,12 @@ impl UVPacker {
     /// Part of the lightmap that is used by the charts, including their margin
     pub fn get_coverage(&self) -> f32 {
         self.coverage
+    }
+
+    /// Scale of all charts from UVs to texels, before the multipliers of each one.
+    /// With a world scale exponent of 1 it's the number of texels per world space unit.
+    pub fn get_packing_scale(&self) -> f32 {
+        self.packing_scale
     }
 
     #[cfg(test)]
@@ -1529,6 +1539,16 @@ pub unsafe extern "C" fn uvpacker_get_coverage(handle: *mut UVPacker) -> f32 {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn uvpacker_get_packing_scale(handle: *mut UVPacker) -> f32 {
+    if handle.is_null() {
+        return 0.0;
+    }
+
+    let packer = unsafe { &*handle };
+    packer.get_packing_scale()
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn uvpacker_destroy(handle: *mut UVPacker) {
     if !handle.is_null() {
         let _ = unsafe { Box::from_raw(handle) };
@@ -1695,7 +1715,8 @@ mod tests {
             assert!(packer.pack());
             assert_eq!(packer.has_collapsed_charts(0), false);
             assert_eq!(packer.has_collapsed_charts(20), collapse);
-            scales[collapse as usize] = packer.charts()[0].final_scale;
+            scales[collapse as usize] = packer.get_packing_scale();
+            assert_eq!(packer.get_packing_scale(), packer.charts()[0].final_scale);
         }
         println!("scale {} collapsed {}", scales[0], scales[1]);
         assert!(scales[1] > scales[0] * 1.2);

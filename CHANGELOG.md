@@ -6,6 +6,7 @@
   - The collapsed axis is constant in the center of its texel, where the bilinear weights of the texels around it are 0. The other axis is scaled so both ends are in the center of a texel, which means that only baked texels are read. Strips with gaps are not collapsed
   - The lightmap is baked with different UVs, where collapsed charts are stretched over the texel, triangles without an area have no texels to bake. Fix Seams uses the final ones, its bilinear taps would change the charts next to it otherwise
   - Dilate doesn't fill the margin of other charts from collapsed ones, and the jittered albedo and emission passes are skipped for renderers that have them
+- The packing scale is printed next to the coverage. Coverage includes the margins, so it can't be used to compare Collapse Charts
 
 # v0.18.0
 

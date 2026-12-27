@@ -692,7 +692,8 @@ namespace Glim
                             }
 
                             float coverage = UVPacking.uvpacker_get_coverage(packer);
-                            Bake.bakeMessages.AppendLine($"Group {groupIndex} UVs packed in {elapsed}ms with {coverage * 100.0f}% coverage");
+                            float packingScale = UVPacking.uvpacker_get_packing_scale(packer);
+                            Bake.bakeMessages.AppendLine($"Group {groupIndex} UVs packed in {elapsed}ms with {coverage * 100.0f}% coverage, scale {packingScale}");
 
                             // lightmapGroup.lightmapUVHash = newHash;
                             EditorUtility.SetDirty(lightmapper);

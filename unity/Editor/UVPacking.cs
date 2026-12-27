@@ -72,6 +72,11 @@ namespace Glim
         [DllImport(DLL)]
         public static extern float uvpacker_get_coverage(IntPtr handle);
 
+        // Scale of all charts from UVs to texels, before the multipliers of each one.
+        // With a world scale exponent of 1 it's the number of texels per world space unit.
+        [DllImport(DLL)]
+        public static extern float uvpacker_get_packing_scale(IntPtr handle);
+
         /// <summary>
         /// Returns the packed UVs for a mesh, index-compatible with the mesh that was added
         /// (assign directly to mesh.uv). Works with and without chart splitting.
