@@ -1,5 +1,15 @@
 # [Glim](https://github.com/z3y/glim)
 
+# Unreleased
+
+- Added the version and links to GitHub and Patreon at the bottom of the Glim Lightmapper inspector
+- Baking on the GPU is faster, around 15% with hardware ray tracing and 5% with the software BVH, more in scenes with many lights
+- Baking with the software BVH is around 10-15% faster because of a better BVH, building it takes about as long as before
+  - The traversal stack is now only as large as the scene needs, very deep BVHs could overflow it before
+- Less noise from area and disc lights with the same sample count, especially from disc lights that aren't very close
+- Fixed dim emissive surfaces shining through walls
+- Fixed transparent emissive surfaces being as bright as opaque ones
+
 # v0.17.0
 
 - The Lighting Data Asset is now created without running Unity's lightmapper
@@ -18,19 +28,12 @@
   - Reading back the lightmaps, fixing seams and preparing the texels are faster
 - Lower peak memory while denoising, light probes and shadowmasks are now baked before it
   - An 8192 lightmap with Mono SH uses about 4.5 GB less memory and 1 GB less VRAM at the peak
-- Added the version and links to GitHub and Patreon at the bottom of the Glim Lightmapper inspector
 - Fixed failed bakes continuing as if they were successful
 - Fixed seams not being found on some surfaces facing exactly along the Z axis
 - Light meshes in reflection probes now have the same brightness as the lights in the bake
   - They were too dark before, and now also use the range, falloff and inner spot angle of the light
   - Added support for disc lights
   - Fixed the color temperature being ignored
-- Baking on the GPU is faster, around 15% with hardware ray tracing and 5% with the software BVH, more in scenes with many lights
-- Baking with the software BVH is around 10-15% faster because of a better BVH, building it takes about as long as before
-  - The traversal stack is now only as large as the scene needs, very deep BVHs could overflow it before
-- Less noise from area and disc lights with the same sample count, especially from disc lights that aren't very close
-- Fixed dim emissive surfaces shining through walls
-- Fixed transparent emissive surfaces being as bright as opaque ones
 - Fixed one mesh with infinite UVs shrinking all the other objects in the lightmap group to nothing
 - Fixed a possible crash when closing the preview
 - Fixed bakes not cancelling while baking shadowmasks
