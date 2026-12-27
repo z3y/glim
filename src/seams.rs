@@ -86,7 +86,7 @@ fn normals_eq_approx(a: Vec3, b: Vec3) -> bool {
     (a - b).length_squared() < EPS * EPS
 }
 
-pub fn find_seams(mesh: &Mesh, flip_uv_y: bool) -> Vec<Seam> {
+pub fn find_seams(mesh: &Mesh) -> Vec<Seam> {
     let start_time = std::time::Instant::now();
 
     let verts = &mesh.vertices;
@@ -182,14 +182,6 @@ pub fn find_seams(mesh: &Mesh, flip_uv_y: bool) -> Vec<Seam> {
         let mut edge1_uv1 = ve1b.uv;
         let edge1_p0 = ve1a.position;
         let edge1_p1 = ve1b.position;
-
-        if flip_uv_y {
-            edge0_uv0.y = 1.0 - edge0_uv0.y;
-            edge0_uv1.y = 1.0 - edge0_uv1.y;
-
-            edge1_uv0.y = 1.0 - edge1_uv0.y;
-            edge1_uv1.y = 1.0 - edge1_uv1.y;
-        }
 
         let seam_dir = (edge0_uv0 - edge1_uv0).normalize_or_zero();
         if seam_dir.dot(reference_dir) < 0.0 {
@@ -554,7 +546,7 @@ mod tests {
                     no_shadows: false,
                 };
 
-                let seams = find_seams(&mesh, true);
+                let seams = find_seams(&mesh);
                 assert_eq!(seams.len(), 1, "normal {normal:?}");
             }
         }

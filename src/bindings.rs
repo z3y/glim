@@ -217,6 +217,16 @@ impl CoordinateSystem {
             CoordinateSystem::Unity => v.z = -v.z,
         }
     }
+
+    /// Row of the lightmap buffer for a row of the image file. Buffers start at v = 0, image files
+    /// at the top, which is v = 1 in Unity.
+    #[inline]
+    pub fn file_row(self, y: usize, height: usize) -> usize {
+        match self {
+            CoordinateSystem::Default => y,
+            CoordinateSystem::Unity => height - 1 - y,
+        }
+    }
 }
 
 #[repr(u32)]

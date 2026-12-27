@@ -51,7 +51,8 @@ Shader "Hidden/Glim/TerrainMeta"
 
                 o.uv = v.uv;
 
-                #if !UNITY_UV_STARTS_AT_TOP
+                // the first row of the readback has to be v = 0
+                #if UNITY_UV_STARTS_AT_TOP
                     o.uv = o.uv * float2(1.0, -1.0) + float2(0.0, 1.0);
                 #endif
                 

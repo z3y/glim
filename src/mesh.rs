@@ -313,7 +313,7 @@ impl GpuMesh {
         }
 
         if !config.is_preview {
-            *seams = find_seams(&merged_mesh, true);
+            *seams = find_seams(&merged_mesh);
         }
 
         let mut variant_triangle_offsets = [0u32; GEOMETRIES_VARIANTS];

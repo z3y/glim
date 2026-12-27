@@ -17,20 +17,15 @@ pub struct VisibilityTexel {
 impl VisibilityTexel {
     #[inline]
     fn index(&self, resolution: usize) -> usize {
-        let x = self.x as usize;
-        let y = resolution - 1 - self.y as usize;
-
-        y * resolution + x
+        self.y as usize * resolution + self.x as usize
     }
 
     /// Morton (Z-order) cell id used to order the compacted texels. Neighbouring
     /// threads then get texels from small 2D tiles instead of long rows, which keeps
     /// their rays more coherent. Must match GetCompactedIndex in compaction.slang.
     #[inline]
-    fn cell(&self, resolution: usize) -> usize {
-        let x = self.x as u32;
-        let y = (resolution - 1 - self.y as usize) as u32;
-        morton_encode(x, y) as usize
+    fn cell(&self) -> usize {
+        morton_encode(self.x as u32, self.y as u32) as usize
     }
 }
 
@@ -843,8 +838,7 @@ pub fn rasterize_texels(
         let primitive_id = t.primitive_id;
         let vertex_index = mesh.indices[primitive_id as usize * 3];
         let group_index = mesh.vertices[vertex_index as usize].group();
-        let resolution = resolution_lookups[group_index as usize];
-        let cell = t.cell(resolution);
+        let cell = t.cell();
         ((group_index as u64) << 32) | cell as u64
     };
     visibility_and_coverage.par_sort_unstable_by(|a, b| {
@@ -875,8 +869,7 @@ pub fn rasterize_texels(
             let primitive_id = texel.primitive_id;
             let vertex_index = mesh.indices[primitive_id as usize * 3];
             let group_index = mesh.vertices[vertex_index as usize].group();
-            let resolution = resolution_lookups[group_index as usize];
-            let key = (group_index, texel.cell(resolution));
+            let key = (group_index, texel.cell());
 
             if key != prev_key {
                 current_coverage = 0;
@@ -1006,7 +999,7 @@ fn build_compaction_part(
             if words.len() == offset {
                 words.resize(offset + morton_cell_count(resolution).div_ceil(32), [0; 2]);
             }
-            let cell = texels.first(texel).cell(resolution);
+            let cell = texels.first(texel).cell();
             words[offset + (cell >> 5)][0] |= 1u32 << (cell & 31);
             texel += 1;
         }

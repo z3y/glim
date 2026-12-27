@@ -9,18 +9,13 @@ struct LightmapInfo
     uint pad;
 };
 
-uint GetCompactedIndex(uint2 coords, uint lightmapGroup, bool frontFace, bool flipY = true)
+uint GetCompactedIndex(uint2 coords, uint lightmapGroup, bool frontFace)
 {
     LightmapInfo info = loadAligned<16>(Push.lightmapsInfo + lightmapGroup + (frontFace ? 0 : LIGHTMAP_GROUP_COUNT));
 
     if (info.compactionOffset == uint::maxValue)
     {
         return uint::maxValue;
-    }
-
-    if (flipY)
-    {
-        coords.y = info.resolution.y - 1 - coords.y;
     }
 
     // texels are compacted in Morton order, see VisibilityTexel::cell in raster.rs

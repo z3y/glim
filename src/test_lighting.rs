@@ -1019,6 +1019,47 @@ mod tests {
         }
     }
 
+    /// The same scene with Unity's axes and V direction, only the rows of the file are flipped
+    fn lighting_unity_rows(hardware_rt: bool) {
+        let bake = |system: CoordinateSystem, name: &str| {
+            let mut scene = TestScene::new(64, hardware_rt);
+            scene.config.coordinate_system = system;
+            scene.config.bounce_count = 2;
+            // the second row of cells isn't full, so the lightmap is different upside down
+            let white = Material {
+                albedo: 0.8,
+                ..DIFFUSE
+            };
+            let quads = scene.room(Vec3::ZERO, vec3(2.0, 1.0, 3.0), 16, white);
+            let light = Material {
+                emission: Vec3::splat(5.0),
+                ..DIFFUSE
+            };
+            scene.quad(vec3(0.2, 0.9, 0.2), Vec3::X * 0.5, Vec3::Z * 0.5, 8, light);
+            (scene.bake(name), quads)
+        };
+        let (expected, quads) = bake(CoordinateSystem::Default, "lighting_rows_default");
+        let (mut baked, _) = bake(CoordinateSystem::Unity, "lighting_rows_unity");
+        let rows: Vec<_> = baked.diffuse.chunks_exact(baked.resolution).rev().collect();
+        baked.diffuse = rows.concat();
+
+        for quad in &quads {
+            let cell = quad.cell;
+            let average = expected.average(cell);
+            assert!(average > 0.0);
+            assert_near("average", baked.average(cell), average, average * 0.02);
+
+            let mut error = 0.0;
+            for y in 0..cell.size {
+                for x in 0..cell.size {
+                    error += (baked.texel(cell, x, y) - expected.texel(cell, x, y)).abs();
+                }
+            }
+            error /= (cell.size * cell.size) as f32;
+            assert_near("texel error", error, 0.0, average * 0.1);
+        }
+    }
+
     macro_rules! lighting_tests {
         ($($name:ident,)*) => {
             mod hardware {
@@ -1033,6 +1074,7 @@ mod tests {
     // separate tests, so they run at the same time
     lighting_tests! {
         lighting_furnace,
+        lighting_unity_rows,
         lighting_lights,
         lighting_emission,
         lighting_transparent_emission,

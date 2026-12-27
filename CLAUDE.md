@@ -57,7 +57,7 @@ Each unique mesh is copied to the library once in local space with `app_add_mesh
 
 `src/bindings.rs` and `unity/Editor/Bindings.cs` are mirrored by hand. Structs, enums and signatures have to be changed on both sides together, a mismatch fails silently. Some of the FFI is outside `bindings.rs`, in `scene.rs`, `job.rs`, `pack.rs` (UV packer), `preview_external.rs`, `light_probes.rs`, `conservative_mesh.rs`, `lights.rs` and `sh.rs`.
 
-The library works in a right-handed space. With `CoordinateSystem::Unity`, Z is negated when data is added.
+The library works in a right-handed space. With `CoordinateSystem::Unity`, Z is negated when data is added. Lightmap UVs are not changed: the first row of every lightmap buffer, including albedo and emission, is v = 0. Only `file_row` flips the rows when the image files are written.
 
 ### Shaders
 

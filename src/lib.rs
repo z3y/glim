@@ -1441,7 +1441,14 @@ impl Glim {
     }
 }
 
-fn save_tga(path: &PathBuf, w: usize, h: usize, pixels: &[Vec4], alpha: bool) -> io::Result<()> {
+fn save_tga(
+    path: &PathBuf,
+    w: usize,
+    h: usize,
+    pixels: &[Vec4],
+    alpha: bool,
+    system: CoordinateSystem,
+) -> io::Result<()> {
     use std::fs::File;
     use std::io::BufWriter;
 
@@ -1478,9 +1485,9 @@ fn save_tga(path: &PathBuf, w: usize, h: usize, pixels: &[Vec4], alpha: bool) ->
     if alpha {
         let mut row = vec![0u8; w * 4];
         for y in 0..h {
+            let row_start = system.file_row(y, h) * w;
             for x in 0..w {
-                let flipped_y = h - 1 - y;
-                let index = x + flipped_y * w;
+                let index = row_start + x;
                 let r = (pixels[index].x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                 let g = (pixels[index].y.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                 let b = (pixels[index].z.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
@@ -1497,9 +1504,9 @@ fn save_tga(path: &PathBuf, w: usize, h: usize, pixels: &[Vec4], alpha: bool) ->
     } else {
         let mut row = vec![0u8; w * 3];
         for y in 0..h {
+            let row_start = system.file_row(y, h) * w;
             for x in 0..w {
-                let flipped_y = h - 1 - y;
-                let index = x + flipped_y * w;
+                let index = row_start + x;
                 let r = (pixels[index].x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                 let g = (pixels[index].y.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                 let b = (pixels[index].z.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
@@ -1736,6 +1743,7 @@ fn bake_shadowmasks(
             resolution as usize,
             buffer,
             true,
+            app.config.coordinate_system,
         ) {
             Log::msg(&format!("Failed to save shadowmask: {}", err));
         }
@@ -2896,10 +2904,9 @@ fn render_lightmaps(app: &mut Glim) {
             .join(format!("Lightmap-{}_Diffuse.exr", group_index));
 
         let start = Instant::now();
+        let system = app.config.coordinate_system;
         let channels = SpecificChannels::rgb(|pos: Vec2<usize>| {
-            let x = pos.x();
-            let flipped_y = resolution - 1 - pos.y();
-            let index = x + flipped_y * resolution;
+            let index = pos.x() + system.file_row(pos.y(), resolution) * resolution;
 
             (
                 f16::from_f32(buffer[index].x),
@@ -2962,7 +2969,15 @@ fn render_lightmaps(app: &mut Glim) {
                     .output_dir
                     .join(format!("Lightmap-{}_Normal.tga", group_index));
 
-                save_tga(&full_path, resolution, resolution, &buffer_copy, false).unwrap();
+                save_tga(
+                    &full_path,
+                    resolution,
+                    resolution,
+                    &buffer_copy,
+                    false,
+                    app.config.coordinate_system,
+                )
+                .unwrap();
             }
 
             encode_directional(&mut buffer, &buffer_copy);
@@ -2987,7 +3002,15 @@ fn render_lightmaps(app: &mut Glim) {
             let full_path = app
                 .output_dir
                 .join(format!("Lightmap-{}_Directional.tga", group_index));
-            save_tga(&full_path, resolution, resolution, &buffer, true).unwrap();
+            save_tga(
+                &full_path,
+                resolution,
+                resolution,
+                &buffer,
+                true,
+                app.config.coordinate_system,
+            )
+            .unwrap();
             write_unity_texture_meta(MetaType::Directional, &full_path, &group.directional_guid);
         }
 
@@ -3040,7 +3063,15 @@ fn render_lightmaps(app: &mut Glim) {
             let full_path = app
                 .output_dir
                 .join(format!("Lightmap-{}_Directional.tga", group_index));
-            save_tga(&full_path, resolution, resolution, &buffer, false).unwrap();
+            save_tga(
+                &full_path,
+                resolution,
+                resolution,
+                &buffer,
+                false,
+                app.config.coordinate_system,
+            )
+            .unwrap();
             write_unity_texture_meta(MetaType::Directional, &full_path, &group.directional_guid);
         }
     }

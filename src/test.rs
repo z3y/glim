@@ -668,7 +668,7 @@ mod tests {
             // z is negated, so the winding is flipped
             assert_eq!(mesh.indices, [0, 2, 1, 3, 5, 4]);
             assert_eq!(mesh.vertices[4].position, Vec3::new(1.0, 1.0, 0.0));
-            assert_eq!(mesh.vertices[0].uv, Vec2::new(0.0, 1.0));
+            assert_eq!(mesh.vertices[0].uv, Vec2::ZERO);
             assert_eq!(mesh.vertices[0].decode_normal(), Vec3::NEG_Z);
             assert_eq!(mesh.main_uvs[2][..2], [1.0, 0.0]);
             assert_eq!(mesh.main_uvs[3][..2], [2.0, 0.0]);
@@ -678,7 +678,7 @@ mod tests {
             // the first two vertices are swapped
             assert_eq!(mesh.vertices[0].position, Vec3::new(4.0, 0.0, -2.0));
             assert_eq!(mesh.vertices[1].position, Vec3::new(5.0, 0.0, -2.0));
-            assert_eq!(mesh.vertices[0].uv, Vec2::new(0.75, 0.25));
+            assert_eq!(mesh.vertices[0].uv, Vec2::splat(0.75));
         }
         app_destroy(app);
     }

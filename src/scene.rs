@@ -191,10 +191,9 @@ fn pack_material(instance: &FfiInstance, material: &InstanceMaterial) -> [[f32; 
 pub fn build_meshes(app: &mut Glim) {
     let scene = std::mem::take(&mut app.scene);
     let system = app.config.coordinate_system;
-    let unity = system == CoordinateSystem::Unity;
 
     // negating z flips the winding
-    let corner_order = if unity { [0, 2, 1] } else { [0, 1, 2] };
+    let corner_order = if system == CoordinateSystem::Unity { [0, 2, 1] } else { [0, 1, 2] };
 
     let mut index_counts = [0; crate::GEOMETRIES_VARIANTS];
     let mut vertex_counts = [0; crate::GEOMETRIES_VARIANTS];
@@ -293,10 +292,7 @@ pub fn build_meshes(app: &mut Glim) {
                         normalize(transform_vector(&data.normal_matrix, mesh.normals[vertex]));
                     system.transform(&mut normal);
 
-                    let mut uv = lightmap_uvs[vertex] * data.lightmap_scale + data.lightmap_offset;
-                    if unity {
-                        uv.y = 1.0 - uv.y;
-                    }
+                    let uv = lightmap_uvs[vertex] * data.lightmap_scale + data.lightmap_offset;
 
                     target.vertices.push(Vertex::new(
                         position,

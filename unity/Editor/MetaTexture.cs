@@ -226,7 +226,8 @@ namespace Glim
 
             var unity_LightmapST = Shader.PropertyToID("unity_LightmapST");
 
-            bool flipY = !SystemInfo.graphicsUVStartsAtTop;
+            // the first row of the readback has to be v = 0
+            bool flipY = SystemInfo.graphicsUVStartsAtTop;
 
             var items = new List<MetaDrawItem>(renderers.Count);
 
