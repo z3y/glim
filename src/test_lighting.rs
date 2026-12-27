@@ -638,7 +638,8 @@ mod tests {
         for light_tree in [false, true] {
             let mut scene = TestScene::new(64, hardware_rt);
             scene.config.light_tree = light_tree;
-            scene.config.direct_emission_samples = 1024;
+            // noisy without the light tree
+            scene.config.direct_emission_samples = 4096;
             let receiver = floor(&mut scene, 32);
             let material = Material {
                 emission: Vec3::ONE,
