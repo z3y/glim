@@ -2,14 +2,22 @@
 
 # Unreleased
 
-- Added the version and links to GitHub and Patreon at the bottom of the Glim Lightmapper inspector
-- Baking on the GPU is faster, around 15% with hardware ray tracing and 5% with the software BVH, more in scenes with many lights
-  - Most of it is from loading vertex, BVH and light data with aligned loads, the driver had to assume only 4 byte alignment before
-- Baking with the software BVH is around 10-15% faster because of a better BVH, building it takes about as long as before
-  - The traversal stack is now only as large as the scene needs, very deep BVHs could overflow it before
-- Less noise from area and disc lights with the same sample count, especially from disc lights that aren't very close
-- Fixed dim emissive surfaces shining through walls
-- Fixed transparent emissive surfaces being as bright as opaque ones
+- Added a footer with the version and links to GitHub and Patreon to the Glim Lightmapper inspector
+- Baking on the GPU is around 15% faster with hardware ray tracing and 5% with the software BVH, more in scenes with many lights
+  - Most of it is from marking `float4` buffer loads as 16 byte aligned (vertices, UVs, BVH nodes and triangles, light tree, lights). Plain pointer loads in Slang only have the 4 byte alignment of their components and can be split into one load for each of them
+  - Lights are culled before sampling if they are out of range, below the horizon of the texel, or if the texel is behind an area or disc light
+  - The second Sobol dimension is computed with 5 xorshift steps instead of looping over a table of direction numbers
+  - Spherical triangle sampling and its inverse for MIS use the Van Oosterom-Strackee solid angle instead of `asin` for each angle, which is also more precise for small triangles
+  - The any hit alpha loop is compiled out with a specialization constant if the scene has no transparent geometry
+- Traversing the software CWBVH is around 10-15% faster, build time is about the same because the builder is now multithreaded
+  - The SBVH is split down to single triangles with 32 bins instead of 8, followed by 3 subtree reinsertion passes (Meister and Bittner 2018)
+  - SAH-optimal collapse to 8-wide nodes (Ylitie et al. 2017), it was greedy before
+  - The traversal stack size is a specialization constant set from the BVH depth, it was fixed to 32 entries and could overflow
+- Less noise from area and disc lights at the same sample count
+  - Solid angle samples of rectangle lights are warped by a bilinear approximation of the receiver cosine
+  - Disc lights are sampled directly by area unless the texel is closer than 1.5x the radius. Before, the solid angle of the bounding square was sampled at any distance, and far away about 21% of the samples missed the disc
+- Fixed light leaking through walls from dim emissive triangles. Light samples with a contribution below 0.001 skipped the shadow ray, but were still added as fully visible
+- Fixed light samples of transparent emissive triangles ignoring the alpha. BSDF samples only hit the covered part, so the two MIS strategies didn't agree and the surface was too bright
 
 # v0.17.0
 

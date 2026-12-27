@@ -29,6 +29,11 @@ cargo test --release light_probes       # light probe data unit tests, no GPU ne
 
 - Prefer readable Rust: plain loops over long iterator chains. Avoid allocations, especially big ones, allocate once up front and reuse the buffer where possible.
 
+## Describing changes
+
+- Be technical in the changelog, commit messages and when explaining changes. Name the cause of a bug, the algorithm or paper, and what changed in the implementation, not only the visible effect. Read the diff first so the details are correct.
+- Changelog entries go under `# Unreleased` in `CHANGELOG.md`. Check `git tag` before adding to a version, tagged ones are already released.
+
 ## Architecture
 
 ### Bake flow
