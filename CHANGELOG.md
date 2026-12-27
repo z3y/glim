@@ -18,6 +18,7 @@
   - Reading back the lightmaps, fixing seams and preparing the texels are faster
 - Lower peak memory while denoising, light probes and shadowmasks are now baked before it
   - An 8192 lightmap with Mono SH uses about 4.5 GB less memory and 1 GB less VRAM at the peak
+- Added the version and links to GitHub and Patreon at the bottom of the Glim Lightmapper inspector
 - Fixed failed bakes continuing as if they were successful
 - Fixed seams not being found on some surfaces facing exactly along the Z axis
 - Light meshes in reflection probes now have the same brightness as the lights in the bake

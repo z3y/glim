@@ -1,0 +1,56 @@
+.glim-footer {
+    --glim-accent: rgb(255, 173, 74);
+    --glim-on-accent: rgb(43, 42, 40);
+    --glim-card: rgb(66, 66, 66);
+    --glim-title: rgb(238, 238, 238);
+
+    flex-direction: row;
+    align-items: center;
+    margin-top: 8px;
+    padding: 5px 0 4px 3px;
+}
+
+.glim-footer--light {
+    --glim-accent: rgb(232, 137, 12);
+    --glim-on-accent: rgb(43, 42, 40);
+    --glim-card: rgb(218, 218, 218);
+    --glim-title: rgb(16, 16, 16);
+}
+
+.glim-footer__name {
+    flex-grow: 1;
+    padding: 0;
+    opacity: 0.6;
+}
+
+.glim-footer__link {
+    flex-direction: row;
+    align-items: center;
+    height: 20px;
+    margin: 0 0 0 4px;
+    padding: 0 7px 0 5px;
+    border-width: 0;
+    border-radius: 4px;
+    color: var(--glim-title);
+    background-color: var(--glim-card);
+}
+
+.glim-footer__link > .unity-label {
+    padding: 0;
+}
+
+.glim-footer__link:hover {
+    color: var(--glim-on-accent);
+    background-color: var(--glim-accent);
+}
+
+.glim-footer__icon {
+    width: 13px;
+    height: 13px;
+    margin-right: 5px;
+    -unity-background-image-tint-color: var(--glim-title);
+}
+
+.glim-footer__link:hover > .glim-footer__icon {
+    -unity-background-image-tint-color: var(--glim-on-accent);
+}

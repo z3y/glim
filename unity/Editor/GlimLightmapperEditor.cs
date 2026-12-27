@@ -293,6 +293,7 @@ namespace Glim
                     }
             };
             root.Add(report);
+            root.Add(new Footer());
 
             void RefreshReport()
             {
