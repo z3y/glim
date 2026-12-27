@@ -1,8 +1,7 @@
 # [Glim](https://github.com/z3y/glim)
 
-# Unreleased
+# v0.18.0
 
-- Added a footer with the version and links to GitHub and Patreon to the Glim Lightmapper inspector
 - Baking lightmaps takes around 30% less time than v0.17.0 with the same settings, and 35-40% less with dense geometry
   - **Shaders**: 12-15% less with hardware ray tracing, 5-7% with the software BVH, more in scenes with many lights
     - Most of it is from marking `float4` buffer loads as 16 byte aligned (vertices, UVs, BVH nodes and triangles, light tree, lights). Plain pointer loads in Slang only have the 4 byte alignment of their components and can be split into one load for each of them
@@ -22,7 +21,7 @@
     - The lightmap and bounce buffers have one entry for each texel instead of each triangle, and the compaction lookup is one memory load less
     - L0 of Mono SH uses the average normal of the triangles in a texel, it was computed for each one separately
     - Coverage Max Samples and Coverage Min Threshold no longer affect the number of rays
-- Reworked leak detection and anti aliasing. Both are now computed once before the bake into a 5x5 mask of usable cells for each visibility entry, stored in the 32 bits of `visibility.w`. No extra rays are traced for each sample
+- Reworked leak detection and anti aliasing. It uses a 5x5 mask of usable cells for each visibility entry, stored in the 32 bits of `visibility.w`. No extra rays are traced for each sample
   - Anti aliasing jitters inside the part of the texel covered by the triangle. Before, it jittered by half a texel around the centroid, so partly covered texels also sampled the ones next to them
   - Texels cut by other geometry are now jittered inside the visible part. Before, they used a single position, or moved even if part of the texel was visible
   - Moved samples keep their triangle, with barycentrics outside of it that extend its plane, instead of a position and a packed normal. They now have the geometric normal, anti aliasing and the shadow terminator offset
@@ -36,6 +35,7 @@
   - Disc lights are sampled directly by area unless the texel is closer than 1.5x the radius. Before, the solid angle of the bounding square was sampled at any distance, and far away about 21% of the samples missed the disc
 - Fixed light leaking through a mesh from dim emissive triangles. Light samples with a contribution below 0.001 skipped the shadow ray, but were still added as fully visible
 - Fixed light samples of transparent emissive triangles ignoring the alpha. BSDF samples only hit the covered part, so the two MIS strategies didn't agree and the surface was too bright
+- Added a footer with the version and links to GitHub and Patreon to the Glim Lightmapper inspector
 
 # v0.17.0
 
