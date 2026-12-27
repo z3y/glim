@@ -1372,7 +1372,8 @@ fn rasterize_triangle_bilinear(a: Vec2, b: Vec2, c: Vec2, bm: &mut Bitmap) {
     let tri_max_y = ((max_y + 0.5).ceil() as i32).min(bm.height as i32).max(0) as u32;
 
     let extent = (max_x - min_x).max(max_y - min_y).max(1.0);
-    let eps = 1e-5 * extent;
+    // More than the rounding error of the UVs, but a lot less than a visible filtering weight at 8k
+    let eps = 1e-6 * extent;
 
     // A pixel is covered if the 2x2 texel square around it (center +-1) overlaps the triangle.
     // Each axis limits the centers in a row to an interval, so whole rows can be filled at once.
@@ -1804,6 +1805,63 @@ mod tests {
             let end = chart.uvs[2] - (fewest as f32 - 0.5);
             assert!(end.abs().max_element() < 1e-4, "ends at {}", chart.uvs[2]);
         }
+    }
+
+    /// Large charts can't read texels that aren't in their bitmap, others could be placed there
+    #[test]
+    fn packer_large_charts_dont_leak() {
+        const SIZE: u32 = 8192;
+
+        let mut seed = 7u32;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+
+        let mut packer = UVPacker::new(SIZE, SIZE, 10, false, 0.0);
+        for mesh_id in 0..60 {
+            // L shapes, the edges inside of the bounds are the difficult ones
+            let size = Vec2::new(0.2 + random(), 0.2 + random());
+            let corner = Vec2::new(0.2 + 0.6 * random(), 0.2 + 0.6 * random());
+            let uvs = [
+                Vec2::ZERO,
+                Vec2::X,
+                Vec2::new(1.0, corner.y),
+                Vec2::new(0.0, corner.y),
+                corner,
+                Vec2::new(corner.x, 1.0),
+                Vec2::Y,
+            ]
+            .map(|uv| uv * size);
+            let indices = [0, 1, 2, 0, 2, 3, 3, 4, 5, 3, 5, 6];
+            packer.add_mesh(&[Vec3::ZERO; 7], &uvs, &indices, 1.0, mesh_id, None);
+        }
+        assert!(packer.pack());
+
+        let mut largest_leak = 0.0f64;
+        for chart in packer.charts() {
+            let placed = DVec2::new(chart.placed_offset.0 as f64, chart.placed_offset.1 as f64);
+            for (start, end) in [(0, 1), (1, 2), (2, 4), (4, 5), (5, 6), (6, 0)] {
+                let a = chart.uvs[start].as_dvec2() * SIZE as f64 - placed - 0.5;
+                let b = chart.uvs[end].as_dvec2() * SIZE as f64 - placed - 0.5;
+                let steps = ((b - a).length() * 2.0) as usize + 1;
+                for i in 0..=steps {
+                    let p = a + (b - a) * (i as f64 / steps as f64);
+                    for offset in [DVec2::ZERO, DVec2::X, DVec2::Y, DVec2::ONE] {
+                        let texel = p.floor() + offset;
+                        let weight = 1.0 - (p - texel).abs();
+                        // negative ones are past the end too
+                        if !chart.bitmap.get_pixel(texel.x as i32 as u32, texel.y as i32 as u32) {
+                            largest_leak = largest_leak.max(weight.x * weight.y);
+                        }
+                    }
+                }
+            }
+        }
+        // GPUs usually have 8 bits of precision for the filtering weights
+        assert!(largest_leak < 1.0 / 256.0, "leak weight {largest_leak}");
     }
 
     // cargo test --release bench_packer -- --ignored --nocapture

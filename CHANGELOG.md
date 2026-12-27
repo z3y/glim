@@ -2,6 +2,8 @@
 
 # Unreleased
 
+> Don't release before there is a new, improved denoiser. The packing below is mathematically correct, but the current denoiser doesn't work well with it
+
 - Added Collapse Charts to the lightmap group, off by default. Charts that are up to 1 texel wide or high at the current packing scale are packed as a single row, column or texel without any margin
   - The collapsed axis is constant in the center of its texel, where the bilinear weights of the texels around it are 0. The other axis is scaled so both ends are in the center of a texel, which means that only baked texels are read. Strips with gaps are not collapsed
   - The lightmap is baked with different UVs, where collapsed charts are stretched over the texel, triangles without an area have no texels to bake. Fix Seams uses the final ones, its bilinear taps would change the charts next to it otherwise
@@ -10,6 +12,7 @@
   - Before, they started at the edge of a texel, which always read the one next to it with a weight of 0.5 and needed one more texel for about half of all sizes
   - Placed charts are stretched by less than a texel on each axis, so both ends are in the center of a texel. The first and last texels are half covered and baked, instead of only filled by Dilate. Charts that would need pixels of other ones for this keep their size and are centered in the footprint
 - The packing scale is printed next to the coverage. Coverage includes the margins, so it can't be used to compare Collapse Charts
+- Fixed large charts reading texels of other charts in lightmaps up to 8k. The tolerance of the triangle and texel overlap test in the UV packer was `1e-5` of the triangle size, enough to miss texels with a filtering weight of over 1% on charts that are thousands of texels wide. It's `1e-6` now
 
 # v0.18.0
 
