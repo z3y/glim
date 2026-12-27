@@ -1,5 +1,6 @@
 #include "bindings.slang"
 #include "ray.slang"
+#include "sample_mask.slang"
 #include "shadow_terminator.slang"
 #include "sobol_burley.slang"
 #include "util.slang"
@@ -1379,11 +1380,6 @@ float3 ShadeLightDirect(Light light, float3 positionWS, float3 normalWS, float2 
     return color;
 }
 
-// visibility.w of a sample, see adjust_samples.slang:
-// 0 jittered sample at (bary, primitive), SAMPLE_FIXED_IN_PLACE same but never jittered,
-// anything else is a sample moved by leak detection that stores (position, packed normal)
-static const uint SAMPLE_FIXED_IN_PLACE = PACKED_NORMAL_UNUSED;
-
 // The cosine lobe is built around the shading normal, with smooth normals part of it points
 // under the actual triangle. Light can't arrive from there, so those directions count as zero.
 bool IsAboveSurface(float3 direction, float3 geometricNormalWS)
@@ -1427,82 +1423,35 @@ uint SelectTriangle(uint2 *texelTriangles, uint texel, uint sampleCount, inout u
     return entry.x + triangle;
 }
 
-// terminator is only set up for jittered samples, fixed samples (moved by leak detection,
-// no room to jitter or jitter disabled) get ShadowTerminator::None()
-// moved samples have no triangle, their geometric normal is the shading normal
+// Starting point of a sample, see sample_mask.slang for the samples moved by leak detection
 void CreateSample(uint index, uint sampleIndex, uint sampleCount, out float3 positionWS, out float3 normalWS, out float3 geometricNormalWS, out uint3 indexing, out ShadowTerminator terminator)
 {
     uint pixelSeed = RNGPixelInit1D(index);
     indexing = BlueNoiseIndexing(pixelSeed, sampleIndex, ~0u, sampleCount, SamplingPattern::BlueNoiseFirst);
 
     float4 visibility = LoadFloat4(Push.rt.visibility, index);
-    uint flag = asuint(visibility.w);
-    bool inPlace = flag == SAMPLE_FIXED_IN_PLACE;
-    bool moved = flag != 0u && !inPlace;
-
-    [branch]
-    if (moved)
-    {
-        positionWS = visibility.xyz;
-        normalWS = UnpackNormalOctahedron(visibility.w);
-        geometricNormalWS = normalWS;
-        terminator = ShadowTerminator::None();
-        return;
-    }
-
     float2 bary = visibility.xy;
     uint primitiveID = asuint(visibility.z);
     Vertex v[3] = TriangleVertices(primitiveID);
 
-    [branch]
-    if (JITTER_BARYCENTRICS > 0 && !inPlace)
+    if (JITTER_BARYCENTRICS > 0)
     {
-        float2 uv0 = v[0].uv;
-        float2 uv1 = v[1].uv;
-        float2 uv2 = v[2].uv;
-        uint resolution = v[0].Resolution();
-
-        float2 duv1 = uv1 - uv0;
-        float2 duv2 = uv2 - uv0;
-
-        float det = duv1.x * duv2.y - duv1.y * duv2.x;
-        float invDetSigned = abs(det) > 1e-12 ? 1.0 / det : 0.0;
-
         float2 xiAA = SobolBurleySample2D(indexing.x, DIMENSION_AA, indexing.y, indexing.z);
-        // inspired by cycles
-        // https://projects.blender.org/blender/cycles/src/branch/main/src/kernel/integrator/init_from_bake.h
-        const uint attempts = 10;
-        [loop]
-        for (uint i = 0; i < attempts; i++)
-        {
-            // barycentrics here are not always texel centers but centroids
-            // jittering always by half a texel means they can end up in another texel
-            // but it seems fine for now
-            float2 jitterUV = (xiAA - 0.5) / (float)resolution;
-
-            float2 dBary;
-            dBary.x = (duv2.y * jitterUV.x - duv2.x * jitterUV.y) * invDetSigned;
-            dBary.y = (-duv1.y * jitterUV.x + duv1.x * jitterUV.y) * invDetSigned;
-
-            float2 jBary = bary + dBary;
-
-            bool inside = jBary.x > 0.0 && jBary.y > 0.0 && (jBary.x + jBary.y) < 1.0;
-            if (inside)
-            {
-                bary = jBary;
-                break;
-            }
-
-            xiAA = hash_float2_to_float2(xiAA);
-        }
+        bary = JitterBarycentrics(TexelSpace::Create(v), bary, asuint(visibility.w), xiAA);
     }
 
+    // only the position can be outside the triangle, everything else is from the closest point on it
+    float2 surfaceBary = ClampBarycentrics(bary);
+    float2 outside = bary - surfaceBary;
+
     bool frontFace = index < BACKFACE_TEXEL_START;
-    Surface surface = Surface::Get(v, primitiveID, bary, frontFace);
+    Surface surface = Surface::Get(v, primitiveID, surfaceBary, frontFace);
+    surface.P += (v[1].position - v[0].position) * outside.x + (v[2].position - v[0].position) * outside.y;
+
     positionWS = RayOffset(surface.P, surface.Ng);
     normalWS = surface.N;
     geometricNormalWS = surface.Ng;
-    terminator = inPlace ? ShadowTerminator::None() : ShadowTerminator::Create(primitiveID, bary, surface.Ng, frontFace, surface.shadowTerminator);
+    terminator = ShadowTerminator::Create(primitiveID, surfaceBary, surface.Ng, frontFace, surface.shadowTerminator);
 }
 
 // Builds the shadowmask shadow ray, false if the position is outside the light range or spot cone.

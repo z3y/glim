@@ -54,7 +54,7 @@ namespace Glim
             public readonly uint coverage_max_samples;
             public readonly float coverage_min_threshold;
             [MarshalAs(UnmanagedType.I1)] public readonly bool antialiasing;
-            [MarshalAs(UnmanagedType.I1)] public readonly bool leak_detection;
+            public readonly LeakDetection leak_detection;
 
             public GlimConfig(CoordinateSystem coordinate_system,
                                uint direct_light_samples,
@@ -81,7 +81,7 @@ namespace Glim
                                uint coverage_max_samples,
                                float coverage_min_threshold,
                                bool antialiasing,
-                               bool leak_detection
+                               LeakDetection leak_detection
                                )
             {
                 this.coordinate_system = coordinate_system;

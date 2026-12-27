@@ -15,6 +15,14 @@ namespace Glim
         LegacyBIRP = 2,
     }
 
+    // same values as the bool it replaced, scenes saved with it enabled load as BlockCompression
+    public enum LeakDetection : uint
+    {
+        [InspectorName("Off")] Off = 0,
+        [InspectorName("Block Compression")] BlockCompression = 1,
+        [InspectorName("Bilinear")] Bilinear = 2,
+    }
+
     public enum LightmapMode : uint
     {
         NonDirectional = 0,
@@ -129,8 +137,12 @@ Affects lightmaps, light probes and light volumes.")]
         [Tooltip("Jitter barycentrics inside a triangle per sample.")]
         public bool antiAliasing = true;
 
-        [Tooltip("Move starting ray positions of texels that can hit back faces to prevent leaks. This also disables anti aliasing for those texels.")]
-        public bool leakDetection = true;
+        [Tooltip(
+@"Moves texels that are inside geometry to the closest visible surface, so they don't darken the texels next to them.
+Block Compression: covers the 4x4 blocks of BC6H and BC7.
+Bilinear: only covers bilinear filtering, for uncompressed formats and shared exponent.
+Off: no test, texels inside geometry stay dark.")]
+        public LeakDetection leakDetection = LeakDetection.BlockCompression;
 
         [Space]
         [Tooltip("Number of samples per light probe")]

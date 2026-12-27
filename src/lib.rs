@@ -1764,7 +1764,8 @@ fn init_samples(app: &Glim, visibility_count: usize) {
 
         pub visibility: vk::DeviceAddress,
         pub compacted_count: u32,
-        pub leak_detection: u32,
+        pub leak_detection: LeakDetection,
+        pub start: u32,
     }
 
     let shader_bindings = ShaderBindings {
@@ -1789,40 +1790,52 @@ fn init_samples(app: &Glim, visibility_count: usize) {
     );
     update_compute_shader(&app.vk, &shader, &shader_bindings);
 
-    let push = PushConstants {
+    let mut push = PushConstants {
         rt: app.rt_data(),
         visibility: app.compacted_visibility.gpu_address,
         compacted_count: visibility_count as u32,
-        leak_detection: app.config.leak_detection as u32,
+        leak_detection: app.config.leak_detection,
+        start: 0,
     };
 
-    let groups_x = (visibility_count as u32 + 63) / 64;
+    // Texels next to geometry trace a few hundred rays, a single dispatch for all of them could take long enough for
+    // the driver to time out.
+    const CHUNK: u32 = 1 << 18;
 
     let vk = &app.vk.device;
-    let push_bytes = as_bytes(&push);
+    let count = visibility_count as u32;
 
-    let cmd = app.vk.begin_single_use_cmd();
-    unsafe {
-        vk.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, shader.pipeline);
-        vk.cmd_bind_descriptor_sets(
-            cmd,
-            vk::PipelineBindPoint::COMPUTE,
-            shader.pipeline_layout,
-            0,
-            &[shader.descriptor_set],
-            &[],
-        );
-        vk.cmd_push_constants(
-            cmd,
-            shader.pipeline_layout,
-            vk::ShaderStageFlags::COMPUTE,
-            0,
-            &push_bytes,
-        );
+    while push.start < count {
+        if app.job.is_cancelled() {
+            break;
+        }
 
-        vk.cmd_dispatch(cmd, groups_x, 1, 1);
-    };
-    app.vk.end_single_use_cmd(cmd);
+        let groups_x = (count - push.start).min(CHUNK).div_ceil(64);
+
+        let cmd = app.vk.begin_single_use_cmd();
+        unsafe {
+            vk.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, shader.pipeline);
+            vk.cmd_bind_descriptor_sets(
+                cmd,
+                vk::PipelineBindPoint::COMPUTE,
+                shader.pipeline_layout,
+                0,
+                &[shader.descriptor_set],
+                &[],
+            );
+            vk.cmd_push_constants(
+                cmd,
+                shader.pipeline_layout,
+                vk::ShaderStageFlags::COMPUTE,
+                0,
+                as_bytes(&push),
+            );
+            vk.cmd_dispatch(cmd, groups_x, 1, 1);
+        };
+        app.vk.end_single_use_cmd(cmd);
+
+        push.start += CHUNK;
+    }
 
     shader.destroy(&app.vk);
 }
@@ -2415,7 +2428,7 @@ fn bake_light_probes(
     let probes_count = app.probes.len() as u32;
     let groups_x = (probes_count + 63) / 64;
 
-    if app.config.leak_detection {
+    if app.config.leak_detection != LeakDetection::Off {
         adjust_light_probes(app, &shader_bindings, &probes_buffer, probes_count, groups_x);
     }
 

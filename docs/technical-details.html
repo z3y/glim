@@ -55,13 +55,19 @@ During the bake these textures are sampled with point filtering instead of bilin
 
 ## Leak Detection
 
-Before the bake, every texel sample is tested for leaks. Eight short rays are traced from the sample along the triangle's surface, in the directions of the lightmap U and V axes and both diagonals.
+Before the bake, a compute pass finds the part of each texel that samples can start from. It's stored as a 5x5 grid of cells with one bit each, and every sample picks a random position in the usable cells. This doesn't trace any rays during the bake.
 
-- If a ray hits a **back face**, the texel can see inside closed geometry, for example where a wall goes through a floor. The sample is moved to the closest back face hit, offset to its outer side, so it only sees light from the correct side.
-- If a ray hits a non-coplanar **front face** within the distance jitter could move the sample, the sample stays in place but isn't jittered, so anti aliasing can't push it inside other geometry.
-- Hits on double sided GI materials are ignored, since their back faces are valid surfaces.
+1. Short rays are traced from the sample along the triangle's surface, in the directions of the lightmap U and V axes, both diagonals and the corners of the search area below. If there is no geometry close by, only the cells that the triangle doesn't cover are removed.
+2. If one of them leaves an object through a **back face** without entering it first, 32 rays over the hemisphere check if the sample really is inside geometry or behind a wall. A single open mesh close by is not enough.
+3. A sample inside geometry is moved to the closest point along the surface that passes the same test, through several overlapping objects if needed. It keeps its triangle and normal, only the barycentrics are outside of the triangle.
+4. Cells next to geometry are removed if there is something between them and the sample, or if a wall goes through them. All cells are on the same side of a thin wall.
 
-The length of the ray is also slightly higher in order to account for block compression (e.g BC6H), otherwise some high contrast areas would get visible compression artifacts outside the mesh.
+Hits on double sided GI materials are ignored, since their back faces are valid surfaces.
+
+Texels inside geometry are never visible directly, but they are still blended into visible ones. The search distance only covers the texels where that is possible:
+
+- **Block Compression**: BC6H and BC7 store a few colors for each 4x4 block, so one dark texel affects all of them. The search covers everything that is visible in the block after bilinear filtering.
+- **Bilinear**: only what is visible in the texel itself after bilinear filtering.
 
 This is an alternative to the texel validity Unity uses with fewer downsides. It is always going to be able to find a surface to move the sample to, unlike dilation after the bake, if there are no valid neighbours close by to fill the invalid samples with.
 It is also sligtly more intuitive and prevents unexpected artifacts from backfaces that are also far away, for example https://discussions.unity.com/t/strange-marks-on-lightmaps/862940

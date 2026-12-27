@@ -59,7 +59,18 @@ pub struct GlimConfig {
     pub coverage_max_samples: u32,
     pub coverage_min_threshold: f32,
     pub antialiasing: bool,
-    pub leak_detection: bool,
+    pub leak_detection: LeakDetection,
+}
+
+/// How far a texel inside geometry can move to the closest visible surface
+#[repr(u32)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LeakDetection {
+    Off = 0,
+    /// everything that is visible in the 4x4 block of the texel after filtering, for BC6H and BC7
+    BlockCompression = 1,
+    /// only what is visible in the texel itself after filtering, for uncompressed formats
+    Bilinear = 2,
 }
 
 #[repr(u32)]

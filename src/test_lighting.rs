@@ -148,7 +148,7 @@ mod tests {
                 coverage_max_samples: 4,
                 coverage_min_threshold: 0.1,
                 antialiasing: true,
-                leak_detection: true,
+                leak_detection: LeakDetection::BlockCompression,
             };
 
             TestScene {
@@ -818,6 +818,196 @@ mod tests {
         }
     }
 
+    /// Closed box, the sides face outside
+    fn solid_box(scene: &mut TestScene, min: Vec3, max: Vec3) {
+        let d = max - min;
+        let (x, y, z) = (Vec3::X * d.x, Vec3::Y * d.y, Vec3::Z * d.z);
+        scene.quad(min, x, z, 4, DIFFUSE);
+        scene.quad(min + y, z, x, 4, DIFFUSE);
+        scene.quad(min, y, x, 4, DIFFUSE);
+        scene.quad(min + z, x, y, 4, DIFFUSE);
+        scene.quad(min, z, y, 4, DIFFUSE);
+        scene.quad(min + x, y, z, 4, DIFFUSE);
+    }
+
+    /// Floor with 1 texel for each unit, X and Z are the lightmap axes. It starts at `start` texels from the
+    /// corner of the cell, so the first texels can be partly covered.
+    fn texel_floor(scene: &mut TestScene, size: usize, start: f32, segments: usize) -> Cell {
+        let cell = scene.add_cell(size, &DIFFUSE);
+        let index_start = scene.indices.len();
+        let base = scene.positions.len() as u32;
+        let columns = segments as u32 + 1;
+        for z in 0..=segments {
+            for x in 0..=segments {
+                let uv = vec2(x as f32, z as f32) / segments as f32;
+                let texel = start + uv * (size as f32 - start);
+                scene.positions.push(vec3(texel.x, 0.0, texel.y));
+                scene.normals.push(FLOOR_NORMAL);
+                let uv = scene.lightmap_uv(cell, texel / size as f32);
+                scene.uvs.push(uv);
+            }
+        }
+        for z in 0..segments as u32 {
+            for x in 0..segments as u32 {
+                let a = base + z * columns + x;
+                let b = a + columns;
+                scene.indices.extend([a, b, b + 1, a, b + 1, a + 1]);
+            }
+        }
+        scene.add_material(index_start, &DIFFUSE);
+        cell
+    }
+
+    fn sun_from_above(scene: &mut TestScene) {
+        scene.lights.push(Light {
+            ty: LightType::Directional,
+            direction: Vec3::NEG_Y,
+            color: Vec3::ONE,
+            ..Default::default()
+        });
+    }
+
+    /// A solid wall stands on a floor in the sun. The texels it cuts through have to be fully lit, and so do the
+    /// hidden ones that a visible texel is filtered or compressed with.
+    fn lighting_leak_detection(hardware_rt: bool) {
+        let solid = [5.6, 18.4, 5.6, 18.4];
+        // the way out of the second box is through the first one
+        let overlapping = [5.6, 7.2, 6.6, 18.4];
+        for (name, mode, walls, lit) in [
+            ("block", LeakDetection::BlockCompression, solid, [4, 5, 6, 7, 16, 17, 18, 19]),
+            ("overlapping", LeakDetection::BlockCompression, overlapping, [4, 5, 6, 7, 16, 17, 18, 19]),
+            ("bilinear", LeakDetection::Bilinear, solid, [4, 5, 6, 6, 17, 17, 18, 19]),
+        ] {
+            // the second one has triangles smaller than a texel
+            for segments in [1, 80] {
+                let mut scene = TestScene::new(128, hardware_rt);
+                scene.config.leak_detection = mode;
+                scene.config.coverage_max_samples = 32;
+                scene.config.coverage_min_threshold = 0.0;
+                let cell = texel_floor(&mut scene, 32, 0.0, segments);
+                for wall in walls.chunks_exact(2) {
+                    let min = vec3(wall[0], -3.0, -9.0);
+                    solid_box(&mut scene, min, vec3(wall[1], 9.0, 41.0));
+                    if walls == solid {
+                        break;
+                    }
+                }
+                sun_from_above(&mut scene);
+                let baked = scene.bake(&format!("lighting_leak_{name}_{segments}"));
+
+                let sun = baked.texel(cell, 0, 16);
+                assert!(sun > 0.0);
+                let mut worst = 0.0f32;
+                for y in 0..32 {
+                    for x in 0..32 {
+                        let hidden = x > 4 && x < 19 && !lit.contains(&x);
+                        let expected = if hidden { 0.0 } else { sun };
+                        let error = (baked.texel(cell, x, y) - expected).abs() / sun;
+                        if error > 0.01 {
+                            println!("{name} {segments}: {x} {y} error {error}");
+                        }
+                        worst = worst.max(error);
+                    }
+                }
+                assert!(worst < 0.01, "{name} {segments}: error {worst}");
+            }
+        }
+    }
+
+    /// The search area of a texel is its 4x4 block and half a texel around it. If the wall doesn't cover all of the
+    /// area, every texel of the block has to be lit, even if only a corner of the area is visible.
+    fn lighting_leak_block_corners(hardware_rt: bool) {
+        let mut scene = TestScene::new(128, hardware_rt);
+        let cell = texel_floor(&mut scene, 32, 0.0, 1);
+        // around (16.3, 16.1), sides at an angle to the lightmap axes
+        let center = vec3(16.3, 0.0, 16.1);
+        let half = 11.0;
+        let (sin, cos) = 0.5f32.sin_cos();
+        let (right, forward) = (vec3(cos, 0.0, sin), vec3(-sin, 0.0, cos));
+        let (x, y, z) = (right * half * 2.0, Vec3::Y * 12.0, forward * half * 2.0);
+        let min = center - right * half - forward * half - Vec3::Y * 3.0;
+        scene.quad(min + y, z, x, 4, DIFFUSE);
+        scene.quad(min, y, x, 4, DIFFUSE);
+        scene.quad(min + z, x, y, 4, DIFFUSE);
+        scene.quad(min, z, y, 4, DIFFUSE);
+        scene.quad(min + x, y, z, 4, DIFFUSE);
+        sun_from_above(&mut scene);
+        let baked = scene.bake("lighting_leak_block_corners");
+
+        // how far a point is outside the wall, negative inside
+        let outside = |x: f32, z: f32| {
+            let d = vec3(x, 0.0, z) - center;
+            d.dot(right).abs().max(d.dot(forward).abs()) - half
+        };
+        let sun = baked.texel(cell, 0, 0);
+        assert!(sun > 0.0);
+        let mut hidden_blocks = 0;
+        for y in 0..32 {
+            for x in 0..32 {
+                let (left, top) = ((x / 4 * 4) as f32 - 0.5, (y / 4 * 4) as f32 - 0.5);
+                let mut visible = f32::MIN;
+                for (cx, cy) in [(0.0, 0.0), (5.0, 0.0), (0.0, 5.0), (5.0, 5.0)] {
+                    visible = visible.max(outside(left + cx, top + cy));
+                }
+                let value = baked.texel(cell, x, y);
+                if visible > 0.05 {
+                    assert!((value - sun).abs() < sun * 0.01, "{x} {y} is {value}");
+                } else if visible < 0.0 {
+                    hidden_blocks += 1;
+                    assert_eq!(value, 0.0, "{x} {y}");
+                }
+            }
+        }
+        assert!(hidden_blocks > 0);
+    }
+
+    /// The wall is thinner than a texel and only one side is lit, a texel can't mix both of them
+    fn lighting_leak_thin_wall(hardware_rt: bool) {
+        let mut scene = TestScene::new(128, hardware_rt);
+        let cell = texel_floor(&mut scene, 32, 0.0, 1);
+        solid_box(&mut scene, vec3(9.6, -3.0, -9.0), vec3(9.75, 9.0, 41.0));
+        scene.quad(vec3(9.7, 8.0, -9.0), Vec3::X * 50.0, Vec3::Z * 50.0, 4, DIFFUSE);
+        sun_from_above(&mut scene);
+        let baked = scene.bake("lighting_leak_thin_wall");
+
+        let sun = baked.texel(cell, 0, 16);
+        assert!(sun > 0.0);
+        for y in 0..32 {
+            for x in 0..32 {
+                // the diagonal of the floor has one triangle on each side
+                if x == y {
+                    continue;
+                }
+                let expected = if x < 10 { sun } else { 0.0 };
+                let value = baked.texel(cell, x, y);
+                assert!((value - expected).abs() < sun * 0.01, "{x} {y} is {value}");
+            }
+        }
+    }
+
+    /// The first row and column are only covered by 30%, and the shadow starts right next to them
+    fn lighting_partial_texels(hardware_rt: bool) {
+        for start in [0.7, 0.95] {
+            let mut scene = TestScene::new(128, hardware_rt);
+            scene.config.coverage_min_threshold = 0.0;
+            let cell = texel_floor(&mut scene, 32, start, 1);
+            scene.quad(vec3(1.0, 5.0, 1.0), Vec3::X * 50.0, Vec3::Z * 50.0, 4, DIFFUSE);
+            sun_from_above(&mut scene);
+            let baked = scene.bake(&format!("lighting_partial_texels_{start}"));
+
+            let sun = baked.texel(cell, 0, 0);
+            assert!(sun > 0.0);
+            let mut worst = 0.0f32;
+            for y in 0..32 {
+                for x in 0..32 {
+                    let expected = if x == 0 || y == 0 { sun } else { 0.0 };
+                    worst = worst.max((baked.texel(cell, x, y) - expected).abs() / sun);
+                }
+            }
+            assert!(worst < 0.01, "start {start} error {worst}");
+        }
+    }
+
     macro_rules! lighting_tests {
         ($($name:ident,)*) => {
             mod hardware {
@@ -840,6 +1030,10 @@ mod tests {
         lighting_deringing,
         lighting_shadowmask,
         lighting_shared_texels,
+        lighting_leak_detection,
+        lighting_leak_block_corners,
+        lighting_leak_thin_wall,
+        lighting_partial_texels,
     }
 
     struct Random(u32);
