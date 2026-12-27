@@ -297,16 +297,17 @@ struct SearchDirection
     float2 direction; // the longest component is 1
     float distance;
 
-    // The search area has the texels that can still be visible through the filtering or compression of this one.
+    // The search area has everything that can still be visible through the filtering or compression of this texel.
+    // Bilinear filtering reads it until half a texel away, and the other end of a 4x4 block is up to 3 texels further.
+    // It isn't aligned to the blocks, so the edge of the moved texels follows the shape of the object.
     // The last 4 directions go to its corners. If a convex object doesn't cover all of the area, at least one of the
     // corners is outside of it, so these always find a way out.
     static SearchDirection Get(uint index, float2 texel, LeakDetection mode)
     {
-        float size = mode == LeakDetection::BlockCompression ? 4.0 : 1.0;
-        float2 areaMin = floor(texel / size) * size;
-        // bilinear filtering reads a texel until one texel away from its center
-        float2 toMin = areaMin - 0.5 - texel;
-        float2 toMax = areaMin + size + 0.5 - texel;
+        float border = mode == LeakDetection::BlockCompression ? 3.5 : 0.5;
+        float2 texelMin = floor(texel);
+        float2 toMin = texelMin - border - texel;
+        float2 toMax = texelMin + 1.0 + border - texel;
 
         SearchDirection search;
         if (index < 8)

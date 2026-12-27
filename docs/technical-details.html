@@ -66,7 +66,7 @@ Hits on double sided GI materials are ignored, since their back faces are valid 
 
 Texels inside geometry are never visible directly, but they are still blended into visible ones. The search distance only covers the texels where that is possible:
 
-- **Block Compression**: BC6H and BC7 store a few colors for each 4x4 block, so one dark texel affects all of them. The search covers everything that is visible in the block after bilinear filtering.
+- **Block Compression**: BC6H and BC7 store a few colors for each 4x4 block, so one dark texel affects all of them. The search reaches 4 texels in every direction, which always covers the whole block and bilinear filtering around it.
 - **Bilinear**: only what is visible in the texel itself after bilinear filtering.
 
 This is an alternative to the texel validity Unity uses with fewer downsides. It is always going to be able to find a surface to move the sample to, unlike dilation after the bake, if there are no valid neighbours close by to fill the invalid samples with.

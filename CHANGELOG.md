@@ -27,7 +27,7 @@
   - Texels cut by other geometry are now jittered inside the visible part. Before, they used a single position, or moved even if part of the texel was visible
   - Moved samples keep their triangle, with barycentrics outside of it that extend its plane, instead of a position and a packed normal. They now have the geometric normal, anti aliasing and the shadow terminator offset
   - A back face hit no longer moves the texel by itself. 32 hemisphere rays have to confirm that it's inside geometry, and the new position is tested the same way. Rays are followed through overlapping objects
-  - Leak Detection is now a setting with Off, Bilinear and Block Compression. The search distance depends on the position of the texel in its 4x4 block, it was about 4 texels in every direction before. 4 more rays go to the corners of the search area, which always finds a way out of a convex object if any part of the area is visible
+  - Leak Detection is now a setting with Off, Bilinear and Block Compression. Block Compression searches 4 texels along both lightmap axes, the diagonals only reached 2.8 before. 4 more rays go to the corners of the search area, which always finds a way out of a convex object if any part of the area is visible
   - The pass is split into dispatches of 262144 entries to avoid driver timeouts
 - Less noise from area and disc lights at the same sample count
   - Solid angle samples of rectangle lights are warped by a bilinear approximation of the receiver cosine

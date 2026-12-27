@@ -67,7 +67,7 @@ pub struct GlimConfig {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LeakDetection {
     Off = 0,
-    /// everything that is visible in the 4x4 block of the texel after filtering, for BC6H and BC7
+    /// 4 texels in every direction, enough for the 4x4 blocks of BC6H and BC7 after filtering
     BlockCompression = 1,
     /// only what is visible in the texel itself after filtering, for uncompressed formats
     Bilinear = 2,
