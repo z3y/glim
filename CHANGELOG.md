@@ -3,23 +3,24 @@
 # Unreleased
 
 - Added a footer with the version and links to GitHub and Patreon to the Glim Lightmapper inspector
-- Baking on the GPU is around 15% faster with hardware ray tracing and 5% with the software BVH, more in scenes with many lights
-  - Most of it is from marking `float4` buffer loads as 16 byte aligned (vertices, UVs, BVH nodes and triangles, light tree, lights). Plain pointer loads in Slang only have the 4 byte alignment of their components and can be split into one load for each of them
-  - Lights are culled before sampling if they are out of range, below the horizon of the texel, or if the texel is behind an area or disc light
-  - The second Sobol dimension is computed with 5 xorshift steps instead of looping over a table of direction numbers
-  - Spherical triangle sampling and its inverse for MIS use the Van Oosterom-Strackee solid angle instead of `asin` for each angle, which is also more precise for small triangles
-  - The any hit alpha loop is compiled out with a specialization constant if the scene has no transparent geometry
-- Traversing the software CWBVH is around 10-15% faster, build time is about the same because the builder is now multithreaded
-  - The SBVH is split down to single triangles with 32 bins instead of 8, followed by 3 subtree reinsertion passes (Meister and Bittner 2018)
-  - SAH-optimal collapse to 8-wide nodes (Ylitie et al. 2017), it was greedy before
-  - The traversal stack size is a specialization constant set from the BVH depth, it was fixed to 32 entries and could overflow
-- Lightmap texels shared by several triangles are traced once instead of once for each triangle. Baking the lightmaps is around 17% faster, or 30% with dense geometry
-  - The samples of a texel are split between its triangles by coverage and accumulate into the same texel, so they no longer have to be weighted afterwards. The split has a random offset for each texel, otherwise rounding to whole samples would always favor the same triangles
-  - Shared texels had up to 4 times the samples of the others, now they have the same amount of noise as the rest of the lightmap
-  - Bounces read the average of all triangles in a texel, before they only read the one with the most coverage
-  - The lightmap and bounce buffers have one entry for each texel instead of each triangle, and the compaction lookup is one load shorter
-  - L0 of Mono SH uses the average normal of the triangles in a texel, it was computed for each one separately
-  - Coverage Max Samples and Coverage Min Threshold no longer affect the number of rays
+- Baking lightmaps on the GPU takes around 30% less time than v0.17.0 with the same settings, and 35-40% less with dense geometry. The percentages below are how much each change reduced the time that was left after the ones before it
+  - **Shaders**: 12-15% less with hardware ray tracing, 5-7% with the software BVH, more in scenes with many lights
+    - Most of it is from marking `float4` buffer loads as 16 byte aligned (vertices, UVs, BVH nodes and triangles, light tree, lights). Plain pointer loads in Slang only have the 4 byte alignment of their components and can be split into one load for each of them
+    - Lights are culled before sampling if they are out of range, below the horizon of the texel, or if the texel is behind an area or disc light
+    - The second Sobol dimension is computed with 5 xorshift steps instead of looping over a table of direction numbers
+    - Spherical triangle sampling and its inverse for MIS use the Van Oosterom-Strackee solid angle instead of `asin` for each angle, which is also more precise for small triangles
+    - The any hit alpha loop is compiled out with a specialization constant if the scene has no transparent geometry
+  - **Software CWBVH**: 7-8% less, no change with hardware ray tracing. Build time is about the same because the builder is now multithreaded
+    - The SBVH is split down to single triangles with 32 bins instead of 8, followed by 3 subtree reinsertion passes (Meister and Bittner 2018)
+    - SAH-optimal collapse to 8-wide nodes (Ylitie et al. 2017), it was greedy before
+    - The traversal stack size is a specialization constant set from the BVH depth, it was fixed to 32 entries and could overflow
+  - **Shared texels**: 17-20% less, around 30% with dense geometry. Lightmap texels shared by several triangles are traced once instead of once for each triangle
+    - The samples of a texel are split between its triangles by coverage and accumulate into the same texel, so they no longer have to be weighted afterwards. The split has a random offset for each texel, otherwise rounding to whole samples would always favor the same triangles
+    - Shared texels had up to 4 times the samples of the others, now they have the same amount of noise as the rest of the lightmap
+    - Bounces read the average of all triangles in a texel, before they only read the one with the most coverage
+    - The lightmap and bounce buffers have one entry for each texel instead of each triangle, and the compaction lookup is one load shorter
+    - L0 of Mono SH uses the average normal of the triangles in a texel, it was computed for each one separately
+    - Coverage Max Samples and Coverage Min Threshold no longer affect the number of rays
 - Less noise from area and disc lights at the same sample count
   - Solid angle samples of rectangle lights are warped by a bilinear approximation of the receiver cosine
   - Disc lights are sampled directly by area unless the texel is closer than 1.5x the radius. Before, the solid angle of the bounding square was sampled at any distance, and far away about 21% of the samples missed the disc
