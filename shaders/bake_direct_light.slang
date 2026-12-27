@@ -14,8 +14,7 @@ struct PushConstants
     uint mixed;
 
     float *lightmap;
-    uint pad0;
-    uint pad1;
+    uint2 *texelTriangles;
 
     Light *lights;
     uint lightsStart;
@@ -45,7 +44,9 @@ void main(uint3 threadID: SV_DispatchThreadID)
     float3 geometricNormalWS;
     uint3 indexing;
     ShadowTerminator terminator;
-    CreateSample(index, sampleIndex, sampleCount, positionWS, normalWS, geometricNormalWS, indexing, terminator);
+    uint triangleSample = sampleIndex;
+    uint visibilityIndex = SelectTriangle(Push.texelTriangles, index, sampleCount, triangleSample);
+    CreateSample(visibilityIndex, triangleSample, sampleCount, positionWS, normalWS, geometricNormalWS, indexing, terminator);
 
     float2 xiLight = SobolBurleySample2D(indexing.x, DIMENSION_LIGHT, indexing.y, indexing.z);
 

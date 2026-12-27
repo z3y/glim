@@ -19,6 +19,7 @@ struct PushConstants
 
     LightmapInfo *lightmapsInfo;
     float *lightmap;
+    uint2 *texelTriangles;
 };
 
 [shader("compute")]
@@ -42,7 +43,9 @@ void main(uint3 threadID: SV_DispatchThreadID)
     float3 geometricNormalWS;
     uint3 indexing;
     ShadowTerminator terminator; // bounce rays are not shadow rays, unused
-    CreateSample(index, sampleIndex, sampleCount, positionWS, normalWS, geometricNormalWS, indexing, terminator);
+    uint triangleSample = sampleIndex;
+    uint visibilityIndex = SelectTriangle(Push.texelTriangles, index, sampleCount, triangleSample);
+    CreateSample(visibilityIndex, triangleSample, sampleCount, positionWS, normalWS, geometricNormalWS, indexing, terminator);
 
     uint dimension = DIMENSION_INDIRECT_BOUNCE + bounceIndex;
     float2 xiBounce = SobolBurleySample2D(indexing.x, dimension, indexing.y, indexing.z);
@@ -92,7 +95,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
         }
 
         float3 bounceAlbedo = SampleAlbedo(surface.coords, surface.lightmapGroup).rgb;
-        uint compactIndex = GetCompactedIndex(surface.coords, surface.lightmapGroup, bounceHit.primitiveID, bounceHit.frontFace);
+        uint compactIndex = GetCompactedIndex(surface.coords, surface.lightmapGroup, bounceHit.frontFace);
         if (compactIndex != uint::maxValue)
         {
             float3 previousDiffuse = float3(bounceBuffer[(previousOffset + compactIndex) * 3 + 0],

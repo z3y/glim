@@ -142,10 +142,6 @@ namespace Glim
                 normal_x = normalMatrix.GetColumn(0),
                 normal_y = normalMatrix.GetColumn(1),
                 normal_z = normalMatrix.GetColumn(2),
-                // not affected by scale
-                tangent_x = transform.TransformDirection(Vector3.right),
-                tangent_y = transform.TransformDirection(Vector3.up),
-                tangent_z = transform.TransformDirection(Vector3.forward),
                 lightmap_scale = new Vector2(scaleOffset.x, scaleOffset.y),
                 lightmap_offset = new Vector2(scaleOffset.z, scaleOffset.w),
                 emission_multiplier = rendererSettings ? Mathf.Max(0.0f, rendererSettings.emissionMultiplier) : 1.0f,
@@ -213,9 +209,6 @@ namespace Glim
                 normal_x = Vector3.right,
                 normal_y = Vector3.up,
                 normal_z = Vector3.forward,
-                tangent_x = Vector3.right,
-                tangent_y = Vector3.up,
-                tangent_z = Vector3.forward,
                 lightmap_scale = Vector2.one,
                 emission_multiplier = 1.0f,
                 shadow_terminator = true,
@@ -262,20 +255,17 @@ namespace Glim
             }
 
             bool hasNormals = data.HasVertexAttribute(VertexAttribute.Normal);
-            bool hasTangents = data.HasVertexAttribute(VertexAttribute.Tangent);
             bool hasUV0 = data.HasVertexAttribute(VertexAttribute.TexCoord0);
             bool hasUV1 = data.HasVertexAttribute(VertexAttribute.TexCoord1);
 
             using var positions = Allocate<Vector3>(vertexCount);
             using var normals = Allocate<Vector3>(hasNormals ? vertexCount : 0);
-            using var tangents = Allocate<Vector4>(hasTangents ? vertexCount : 0);
             using var uv0 = Allocate<Vector2>(hasUV0 ? vertexCount : 0);
             using var uv1 = Allocate<Vector2>(hasUV1 ? vertexCount : 0);
             using var indices = Allocate<int>(indexCount);
 
             data.GetVertices(positions);
             if (hasNormals) data.GetNormals(normals);
-            if (hasTangents) data.GetTangents(tangents);
             if (hasUV0) data.GetUVs(0, uv0);
             if (hasUV1) data.GetUVs(1, uv1);
 
@@ -295,7 +285,6 @@ namespace Glim
                 {
                     positions = GetPointer(positions),
                     normals = GetPointer(normals),
-                    tangents = GetPointer(tangents),
                     uv0 = GetPointer(uv0),
                     uv1 = GetPointer(uv1),
                     indices = (uint*)GetPointer(indices),

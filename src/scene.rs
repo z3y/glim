@@ -24,7 +24,6 @@ pub const INVALID_MESH: u32 = u32::MAX;
 pub struct FfiMesh {
     pub positions: *const Vec3,
     pub normals: *const Vec3,
-    pub tangents: *const [f32; 4],
     pub uv0: *const Vec2,
     pub uv1: *const Vec2,
     /// triangles of all submeshes
@@ -44,7 +43,6 @@ pub struct FfiInstance {
     /// columns of the local to world matrices, the last one of `position_matrix` is the translation
     pub position_matrix: [Vec3; 4],
     pub normal_matrix: [Vec3; 3],
-    pub tangent_matrix: [Vec3; 3],
 
     /// replaces the lightmap uvs of the mesh if it's not null, one for each vertex
     pub lightmap_uvs: *const Vec2,
@@ -91,7 +89,6 @@ pub struct InstanceMaterial {
 struct SourceMesh {
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
-    tangents: Vec<[f32; 4]>,
     uv0: Vec<Vec2>,
     uv1: Vec<Vec2>,
     indices: Vec<u32>,
@@ -219,10 +216,6 @@ pub fn build_meshes(app: &mut Glim) {
         app.meshes[i].indices.reserve_exact(index_counts[i]);
         app.meshes[i].main_uvs.reserve_exact(index_counts[i]);
         app.meshes[i].vertices.reserve_exact(vertex_counts[i]);
-        app.meshes[i].tangents.reserve_exact(vertex_counts[i]);
-        app.meshes[i]
-            .original_normals
-            .reserve_exact(vertex_counts[i]);
     }
 
     // source vertex to the vertex in the target mesh, reused for all instances
@@ -296,22 +289,13 @@ pub fn build_meshes(app: &mut Glim) {
                     let mut position = transform_point(matrix, mesh.positions[vertex]);
                     system.transform(&mut position);
 
-                    let original_normal =
+                    let mut normal =
                         normalize(transform_vector(&data.normal_matrix, mesh.normals[vertex]));
-                    let mut normal = original_normal;
                     system.transform(&mut normal);
 
                     let mut uv = lightmap_uvs[vertex] * data.lightmap_scale + data.lightmap_offset;
                     if unity {
                         uv.y = 1.0 - uv.y;
-                    }
-
-                    let mut tangent = [0.0; 4];
-                    if !mesh.tangents.is_empty() {
-                        let [x, y, z, w] = mesh.tangents[vertex];
-                        let t = transform_vector(&data.tangent_matrix, Vec3::new(x, y, z));
-                        let t = normalize(t);
-                        tangent = [t.x, t.y, t.z, w * determinant];
                     }
 
                     target.vertices.push(Vertex::new(
@@ -322,8 +306,6 @@ pub fn build_meshes(app: &mut Glim) {
                         resolution,
                         flags,
                     ));
-                    target.tangents.push(tangent);
-                    target.original_normals.push(original_normal);
                 }
 
                 for corner in 0..3 {
@@ -369,7 +351,6 @@ pub extern "C" fn app_add_mesh(app: *mut Glim, mesh: FfiMesh) -> u32 {
             SourceMesh {
                 positions: copy_attribute(mesh.positions, vertex_count),
                 normals: copy_attribute(mesh.normals, vertex_count),
-                tangents: copy_attribute(mesh.tangents, vertex_count),
                 uv0: copy_attribute(mesh.uv0, vertex_count),
                 uv1: copy_attribute(mesh.uv1, vertex_count),
                 indices: indices.to_vec(),

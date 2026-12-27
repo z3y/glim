@@ -17,6 +17,7 @@ struct PushConstants
     float *lightmap;
     float4 *lightTree;
     uint *primitiveToLeaf;
+    uint2 *texelTriangles;
 };
 
 [shader("compute")]
@@ -40,7 +41,9 @@ void main(uint3 threadID: SV_DispatchThreadID)
     float3 geometricNormalWS;
     uint3 indexing;
     ShadowTerminator terminator;
-    CreateSample(index, sampleIndex, sampleCount, positionWS, normalWS, geometricNormalWS, indexing, terminator);
+    uint triangleSample = sampleIndex;
+    uint visibilityIndex = SelectTriangle(Push.texelTriangles, index, sampleCount, triangleSample);
+    CreateSample(visibilityIndex, triangleSample, sampleCount, positionWS, normalWS, geometricNormalWS, indexing, terminator);
 
     float4 color = float4(0.0, 0.0, 0.0, 1.0);
     float3 throughput = float3(1.0);

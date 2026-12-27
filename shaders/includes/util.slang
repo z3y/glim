@@ -72,6 +72,12 @@ uint3 HashPcg3d(uint3 v)
         c -= rot(b, 24); \
     }
 
+// Plain pointer loads are only marked as 4 byte aligned, see LoadFloat4
+uint2 LoadUInt2(uint2 *data, uint index)
+{
+    return loadAligned<8>(data + index);
+}
+
 uint hash_uint(const uint kx)
 {
     uint a;

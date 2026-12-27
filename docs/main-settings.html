@@ -76,8 +76,8 @@ Setting a sample count to `0` skips that stage. For example, Direct Emission Sam
 
 | Setting | Default | Description |
 |:--|:--|:--|
-| Coverage Min Threshold | `0.05`| Minimum texel coverage of a triangle. Texels covered by only one triangle are always kept. A lower threshold uses more memory and slows down baking. |
-| Coverage Max Samples | `4` | Maximum number of samples created at a lightmap texel. Samples are sorted by coverage, any beyond this number are discarded, and results are weighted by coverage. More samples use more memory and slow down baking. |
+| Coverage Min Threshold | `0.05`| Minimum texel coverage of a triangle. Texels covered by only one triangle are always kept. A lower threshold uses slightly more memory. |
+| Coverage Max Samples | `4` | Maximum number of triangles sampled in a lightmap texel. They are sorted by coverage and any beyond this number are discarded. The samples of the texel are split between them by coverage, so a higher number uses slightly more memory, but doesn't trace more rays. |
 | Anti Aliasing | On | Jitters barycentrics inside a triangle per sample. |
 | Leak Detection | On | Moves the starting ray positions of texels that can hit back faces, to prevent leaks. This also disables anti aliasing for those moved texels. Certain scenes can look better with this disabled, however it would require a higher quality lightmap texture format (such as RGB9e5 32 bit Shared Exponent Float) to hide block compression artifacts in such contrasty areas. |
 

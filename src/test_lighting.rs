@@ -330,7 +330,6 @@ mod tests {
                 FfiMesh {
                     positions: self.positions.as_ptr(),
                     normals: self.normals.as_ptr(),
-                    tangents: std::ptr::null(),
                     // used by the alpha textures and the lightmap
                     uv0: self.uvs.as_ptr(),
                     uv1: std::ptr::null(),
@@ -351,7 +350,6 @@ mod tests {
                 lightmap_group: 0,
                 position_matrix: [Vec3::X, Vec3::Y, Vec3::Z, Vec3::ZERO],
                 normal_matrix: axes,
-                tangent_matrix: axes,
                 lightmap_uvs: std::ptr::null(),
                 lightmap_scale: Vec2::ONE,
                 lightmap_offset: Vec2::ZERO,
@@ -754,6 +752,72 @@ mod tests {
         }
     }
 
+    /// Every texel is shared by three triangles facing different ways and only one of them is lit
+    fn lighting_shared_texels(hardware_rt: bool) {
+        for samples in [128, 4] {
+            let mut scene = TestScene::new(64, hardware_rt);
+            scene.config.direct_light_samples = samples;
+            // the diagonals of the quads leave small pieces
+            scene.config.coverage_max_samples = 32;
+            scene.config.coverage_min_threshold = 0.0;
+            let lit = floor(&mut scene, 16);
+            let shared = scene.add_cell(16, &DIFFUSE);
+
+            let start = scene.indices.len();
+            for x in 0..shared.size {
+                let edges = [0.0, 0.5, 0.8, 1.0];
+                for i in 0..3 {
+                    let origin = vec3(5.0 + x as f32 * 6.0 + i as f32 * 2.0, 0.0, 0.0);
+                    // the second one faces up, the others down
+                    let (u, v) = if i == 1 {
+                        (Vec3::Z, Vec3::X)
+                    } else {
+                        (Vec3::X, Vec3::Z)
+                    };
+                    let base = scene.positions.len() as u32;
+                    for corner in [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y] {
+                        let left = edges[i];
+                        let texel = x as f32 + left + (edges[i + 1] - left) * corner.x;
+                        let uv = vec2(texel / shared.size as f32, corner.y);
+                        scene.positions.push(origin + u * corner.x + v * corner.y);
+                        scene.normals.push(u.cross(v));
+                        let uv = scene.lightmap_uv(shared, uv);
+                        scene.uvs.push(uv);
+                    }
+                    scene
+                        .indices
+                        .extend([0, 1, 2, 0, 2, 3].map(|index| base + index));
+                }
+            }
+            scene.add_material(start, &DIFFUSE);
+
+            scene.lights.push(Light {
+                ty: LightType::Directional,
+                direction: Vec3::NEG_Y,
+                color: Vec3::ONE,
+                ..Default::default()
+            });
+            let baked = scene.bake(&format!("lighting_shared_texels_{samples}"));
+
+            let expected = baked.average(lit.cell) * 0.3;
+            assert!(expected > 0.0);
+            // the shares are rounded to whole samples in a texel, but not on average
+            assert_near(
+                "average",
+                baked.average(shared),
+                expected,
+                expected * if samples == 4 { 0.1 } else { 0.01 },
+            );
+            for y in 0..shared.size {
+                for x in 0..shared.size {
+                    let error = (baked.texel(shared, x, y) - expected).abs() * 0.3 / expected;
+                    // the diagonal of a quad splits it in two triangles, each one is rounded
+                    assert!(error <= 2.01 / samples as f32, "{x} {y} error {error}");
+                }
+            }
+        }
+    }
+
     macro_rules! lighting_tests {
         ($($name:ident,)*) => {
             mod hardware {
@@ -775,6 +839,7 @@ mod tests {
         lighting_transmittance,
         lighting_deringing,
         lighting_shadowmask,
+        lighting_shared_texels,
     }
 
     struct Random(u32);

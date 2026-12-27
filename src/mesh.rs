@@ -92,8 +92,6 @@ impl Vertex {
 #[derive(Debug, Clone)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
-    pub tangents: Vec<[f32; 4]>,
-    pub original_normals: Vec<Vec3>,
     pub indices: Vec<u32>,
     pub main_uvs: Vec<[f32; 4]>,
 
@@ -229,8 +227,6 @@ impl Mesh {
 
         self.vertices.extend(&mesh.vertices);
         self.main_uvs.extend(&mesh.main_uvs);
-        self.tangents.extend(&mesh.tangents);
-        self.original_normals.extend(&mesh.original_normals);
         self.indices.extend(mesh.indices.iter().map(|i| i + offset));
     }
 }
@@ -665,12 +661,10 @@ impl GpuMesh {
             main_uv_buffer: Buffer::null(),
             merged_mesh: Mesh {
                 vertices: Vec::new(),
-                tangents: Vec::new(),
                 indices: Vec::new(),
                 main_uvs: Vec::new(),
                 transparent: false,
                 no_shadows: false,
-                original_normals: Vec::new(),
             },
         }
     }

@@ -35,6 +35,8 @@ With hardware ray tracing off or unsupported, rays are traced with a compressed 
 Only texels covered by geometry are traced.
 They're compacted into a texel buffer, ordered by the Morton (Z-order) curve, so neighbouring GPU threads trace more coherent rays, with similar BVH traversal, since they're usually located nearby in world space. This makes baking faster and utilizes the cache better.
 
+A texel can be shared by several triangles. Each sample starts from one of them, picked in proportion to how much of the texel it covers, and all of them accumulate into the same texel. The result is weighted by coverage without any extra rays, and bounces read the same blended value. The split is offset randomly for each texel, so rounding to whole samples averages out.
+
 ## Lighting Cache
 
 Lighting is stored in the lightmaps between bounces. Instead of tracing a full path for every sample, each bounce reads the light already computed for the surface it hits from the previous bounce's lightmap.

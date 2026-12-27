@@ -6,12 +6,12 @@ struct LightmapInfo
 {
     uint2 resolution;
     uint compactionOffset;
-    uint cellTableBase;
+    uint pad;
 };
 
-uint GetCompactedIndex(uint2 coords, uint lightmapGroup, uint primitiveID, bool frontFace, bool flipY = true)
+uint GetCompactedIndex(uint2 coords, uint lightmapGroup, bool frontFace, bool flipY = true)
 {
-    LightmapInfo info = Push.lightmapsInfo[lightmapGroup + (frontFace ? 0 : LIGHTMAP_GROUP_COUNT)];
+    LightmapInfo info = loadAligned<16>(Push.lightmapsInfo + lightmapGroup + (frontFace ? 0 : LIGHTMAP_GROUP_COUNT));
 
     if (info.compactionOffset == uint::maxValue)
     {
@@ -30,7 +30,7 @@ uint GetCompactedIndex(uint2 coords, uint lightmapGroup, uint primitiveID, bool 
     uint bit = index & 31;
 
     uint2 *compaction = Push.compaction;
-    uint2 entry = compaction[info.compactionOffset + word];
+    uint2 entry = LoadUInt2(compaction, info.compactionOffset + word);
 
     if ((entry.x & (1u << bit)) == 0)
     {
@@ -38,22 +38,5 @@ uint GetCompactedIndex(uint2 coords, uint lightmapGroup, uint primitiveID, bool 
     }
 
     uint rank = countbits(entry.x & ((1u << bit) - 1));
-    uint cellRank = entry.y + rank;
-
-    uint2 run = compaction[info.cellTableBase + cellRank];
-
-    // Prefer the texel that belongs to the triangle we actually hit.
-    // uint end = run.x + run.y;
-    // for (uint i = run.x; i < end; i++)
-    // {
-    //     float4 visibility = CompactedVisibility[i];
-    //     bool moved = asuint(visibility.w) != 0u;
-
-    //     if (!moved && asuint(visibility.z) == primitiveID)
-    //     {
-    //         return i;
-    //     }
-    // }
-    // first in the run is the best-covered texel
-    return run.x;
+    return entry.y + rank;
 }

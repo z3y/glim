@@ -18,8 +18,7 @@ struct PushConstants
     uint sampleCount;
 
     Light *lights;
-    uint pad1;
-    uint pad2;
+    uint2 *texelTriangles;
 };
 
 [shader("compute")]
@@ -42,7 +41,9 @@ void main(uint3 threadID: SV_DispatchThreadID)
     float3 geometricNormalWS;
     uint3 indexing;
     ShadowTerminator terminator;
-    CreateSample(index, sampleIndex, sampleCount, positionWS, normalWS, geometricNormalWS, indexing, terminator);
+    uint triangleSample = sampleIndex;
+    uint visibilityIndex = SelectTriangle(Push.texelTriangles, index, sampleCount, triangleSample);
+    CreateSample(visibilityIndex, triangleSample, sampleCount, positionWS, normalWS, geometricNormalWS, indexing, terminator);
 
     uint lightsStart = Push.lightsStart;
     uint lightsCount = Push.lightsCount;
@@ -79,5 +80,5 @@ void main(uint3 threadID: SV_DispatchThreadID)
 
     occlusionChannels *= sampleScale;
 
-    Push.pixels[index] += occlusionChannels;
+    Push.pixels[index] = LoadFloat4(Push.pixels, index) + occlusionChannels;
 }

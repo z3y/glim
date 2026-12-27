@@ -61,7 +61,7 @@ The library works in a right-handed space. With `CoordinateSystem::Unity`, Z is 
 
 ### Shaders
 
-Each entry point is compiled twice, with `ENABLE_RAY_QUERY` 1 and 0, for hardware ray tracing and the software CWBVH. Changes have to work in both. Load `float4` and light data with `LoadFloat4` and `LoadLight`, plain pointer loads are only marked as 4 byte aligned and are slower. The software traversal stack is sized by the `BVH_STACK_SIZE` specialization constant, set from `Cwbvh::stack_size`, so pipelines have to be created after the BVH. A new shader needs an entry in `build.rs` and in `ShaderName` in `src/shader.rs`.
+Each entry point is compiled twice, with `ENABLE_RAY_QUERY` 1 and 0, for hardware ray tracing and the software CWBVH. Changes have to work in both. Don't forget aligned loads: plain pointer loads are only marked as 4 byte aligned and are slower. Use `LoadFloat4`, `LoadUInt2` and `LoadLight`, or `loadAligned` for other types wider than 4 bytes, if the data is always aligned in the buffer. The software traversal stack is sized by the `BVH_STACK_SIZE` specialization constant, set from `Cwbvh::stack_size`, so pipelines have to be created after the BVH. A new shader needs an entry in `build.rs` and in `ShaderName` in `src/shader.rs`.
 
 ### Lighting data asset
 

@@ -548,12 +548,10 @@ mod tests {
                         vertex(2.0, 0.0, 1.0, -NOISE),
                         vertex(1.0, 1.0, 0.6, -NOISE),
                     ],
-                    tangents: Vec::new(),
                     indices: vec![0, 1, 2, 3, 4, 5],
                     main_uvs: Vec::new(),
                     transparent: false,
                     no_shadows: false,
-                    original_normals: Vec::new(),
                 };
 
                 let seams = find_seams(&mesh, true);

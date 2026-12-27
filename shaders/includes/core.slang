@@ -1391,6 +1391,42 @@ bool IsAboveSurface(float3 direction, float3 geometricNormalWS)
     return dot(direction, geometricNormalWS) > 0.0;
 }
 
+// Several triangles can share a lightmap texel, its samples are split between them by coverage. Every sample adds to the
+// same texel, so the result is already weighted. Returns the index in the visibility buffer and changes sampleIndex to
+// the index among the samples of that triangle. See build_texel_triangles in raster.rs for the layout.
+uint SelectTriangle(uint2 *texelTriangles, uint texel, uint sampleCount, inout uint sampleIndex)
+{
+    uint2 entry = LoadUInt2(texelTriangles, texel);
+    uint list = entry.y;
+
+    [branch]
+    if (list == 0)
+    {
+        return entry.x;
+    }
+
+    // different for each texel, otherwise rounding to whole samples would always favor the same triangles
+    float offset = UintToFloatExclusive(hash_uint(texel));
+
+    uint *lists = (uint *)texelTriangles;
+    uint last = lists[list] - 1;
+    uint first = 0;
+    uint triangle = 0;
+    for (; triangle < last; triangle++)
+    {
+        float share = asfloat(lists[list + 1 + triangle]);
+        uint end = uint(ceil(max(share * float(sampleCount) - offset, 0.0)));
+        if (sampleIndex < end)
+        {
+            break;
+        }
+        first = end;
+    }
+
+    sampleIndex -= first;
+    return entry.x + triangle;
+}
+
 // terminator is only set up for jittered samples, fixed samples (moved by leak detection,
 // no room to jitter or jitter disabled) get ShadowTerminator::None()
 // moved samples have no triangle, their geometric normal is the shading normal

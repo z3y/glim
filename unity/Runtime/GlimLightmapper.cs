@@ -120,10 +120,10 @@ Affects lightmaps, light probes and light volumes.")]
         public float ambientOcclusionRange = 1.0f;
 
         [Space]
-        [Tooltip("Minimum texel coverage of a triangle. Texels covered by only one triangle are always kept. Lower threshold uses more memory and slows down baking.")]
+        [Tooltip("Minimum texel coverage of a triangle. Texels covered by only one triangle are always kept. Lower threshold uses slightly more memory.")]
         [Range(0.0f, 1.0f)] public float coverageMinThreshold = 0.05f;
 
-        [Tooltip("Maximum number of samples created at a lightmap texel during baking. Texels are sorted by their coverage, ones above this number get discarded. Results get weighted by their coverage. Higher sample count uses more memory and slows down baking.")]
+        [Tooltip("Maximum number of triangles sampled in a lightmap texel. They are sorted by coverage, ones above this number get discarded. The samples of the texel are split between them by coverage, so a higher number uses slightly more memory, but doesn't trace more rays.")]
         [Range(1, 32)] public uint coverageMaxSamples = 4;
 
         [Tooltip("Jitter barycentrics inside a triangle per sample.")]

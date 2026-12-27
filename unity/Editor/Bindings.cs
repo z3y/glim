@@ -369,7 +369,6 @@ namespace Glim
         {
             public Vector3* positions;
             public Vector3* normals;
-            public Vector4* tangents;
             public Vector2* uv0;
             public Vector2* uv1;
             public uint* indices;
@@ -392,10 +391,6 @@ namespace Glim
             public Vector3 normal_x;
             public Vector3 normal_y;
             public Vector3 normal_z;
-
-            public Vector3 tangent_x;
-            public Vector3 tangent_y;
-            public Vector3 tangent_z;
 
             /// <summary>
             /// Replaces the lightmap uvs of the mesh if it's not null

@@ -1,4 +1,6 @@
-use glam::{Vec2, Vec3, Vec4, vec3, vec4};
+use std::ops::Range;
+
+use glam::{Vec2, Vec3, Vec4, vec3};
 use rayon::slice::ParallelSliceMut;
 
 use crate::{LightmapGroup, Mesh, bindings::MonoShDecode};
@@ -144,11 +146,42 @@ fn area_centroid(poly: &[P; MAX_VERTS], n: usize, origin: P) -> (f64, P) {
     (a2 * 0.5, (origin.0 + cx * inv, origin.1 + cy * inv))
 }
 
-pub fn render_normals(buffer: &mut [Vec4], all: &Texels, mesh: &Mesh, group: &LightmapGroup) {
-    let texels = &all.visibility;
-    let coverage = &all.coverage;
+/// The normal of a lightmap texel, averaged over its triangles by coverage
+fn texel_normal(texels: &Texels, texel: usize, mesh: &Mesh) -> Vec3 {
+    let mut normal = Vec3::ZERO;
+    for i in texels.triangles(texel) {
+        let sample = &texels.visibility[i];
+        let primitive_id = sample.primitive_id as usize;
+        let i0 = mesh.indices[primitive_id * 3 + 0] as usize;
+        let i1 = mesh.indices[primitive_id * 3 + 1] as usize;
+        let i2 = mesh.indices[primitive_id * 3 + 2] as usize;
+
+        let n0 = mesh.vertices[i0].decode_normal();
+        let n1 = mesh.vertices[i1].decode_normal();
+        let n2 = mesh.vertices[i2].decode_normal();
+
+        let u = sample.bary.x;
+        let v = sample.bary.y;
+        let w = 1.0 - u - v;
+
+        normal += (n0 * w + n1 * u + n2 * v).normalize_or_zero() * texels.coverage[i];
+    }
+    normal.normalize_or_zero()
+}
+
+#[inline]
+fn read_vec3(values: &[f32], index: usize) -> Vec3 {
+    vec3(
+        values[index * 3 + 0],
+        values[index * 3 + 1],
+        values[index * 3 + 2],
+    )
+}
+
+// The functions below write the coverage to w, dilation prefers texels with more of it
+
+pub fn render_normals(buffer: &mut [Vec4], texels: &Texels, mesh: &Mesh, group: &LightmapGroup) {
     let resolution = group.settings.width as usize;
-    let group_id = group.id;
 
     let count = resolution * resolution;
     assert!(buffer.len() >= count);
@@ -156,50 +189,13 @@ pub fn render_normals(buffer: &mut [Vec4], all: &Texels, mesh: &Mesh, group: &Li
     let buffer = &mut buffer[0..count];
     buffer.fill(Vec4::ZERO);
 
-    for compacted_index in 0..all.front_count {
-        let texel = &texels[compacted_index];
-        let primitive_id = texel.primitive_id as usize;
-        let i0 = mesh.indices[primitive_id * 3 + 0] as usize;
-        let i1 = mesh.indices[primitive_id * 3 + 1] as usize;
-        let i2 = mesh.indices[primitive_id * 3 + 2] as usize;
-
-        let v0 = mesh.vertices[i0];
-        let v1 = mesh.vertices[i1];
-        let v2 = mesh.vertices[i2];
-
-        if v0.group() != group_id {
+    for texel in 0..texels.front_texel_count {
+        if texels.group(texel, mesh) != group.id {
             continue;
         }
 
-        let bary = texel.bary;
-        let u = bary.x;
-        let v = bary.y;
-        let w = 1.0 - u - v;
-
-        let n0 = v0.decode_normal();
-        let n1 = v1.decode_normal();
-        let n2 = v2.decode_normal();
-
-        let normal = (n0 * w + n1 * u + n2 * v).normalize_or_zero();
-
-        let cov = coverage[compacted_index];
-
-        let index = texel.index(resolution);
-
-        let col = vec4(normal.x * cov, normal.y * cov, normal.z * cov, cov);
-        buffer[index] += col;
-    }
-
-    for px in buffer {
-        let w = px.w;
-
-        if w > 0.0 {
-            let n = Vec3::new(px.x, px.y, px.z);
-            let n = n.normalize_or_zero();
-            px.x = n.x;
-            px.y = n.y;
-            px.z = n.z;
-        }
+        let index = texels.first(texel).index(resolution);
+        buffer[index] = texel_normal(texels, texel, mesh).extend(texels.total_coverage(texel));
     }
 }
 
@@ -210,62 +206,35 @@ pub fn render_normals(buffer: &mut [Vec4], all: &Texels, mesh: &Mesh, group: &Li
 /// normal map.
 pub fn decompact_diffuse(
     buffer: &mut [Vec4],
-    all: &Texels,
+    texels: &Texels,
     lightmap_texels: &[f32],
     mesh: &Mesh,
     group: &LightmapGroup,
     mono_sh: Option<MonoShDecode>,
 ) {
-    let texels = &all.visibility;
-    let coverage = &all.coverage;
     let resolution = group.settings.width as usize;
-    let group_id = group.id;
 
     let count = resolution * resolution;
 
     let buffer = &mut buffer[0..count];
     buffer.fill(Vec4::ZERO);
 
-    let read = |index: usize| {
-        vec3(
-            lightmap_texels[index * 3 + 0],
-            lightmap_texels[index * 3 + 1],
-            lightmap_texels[index * 3 + 2],
-        )
-    };
+    // offsets are in units of all texels, back faces included
+    let l0_offset = texels.texel_count();
+    let l1_offset = texels.texel_count() * 2;
 
-    for compacted_index in 0..all.front_count {
-        let texel = &texels[compacted_index];
-
-        let primitive_id = texel.primitive_id;
-        if primitive_id == u32::MAX {
-            continue;
-        }
-        let i0 = mesh.indices[(primitive_id as usize) * 3 + 0] as usize;
-        let v0 = mesh.vertices[i0];
-
-        if v0.group() != group_id {
+    for texel in 0..texels.front_texel_count {
+        if texels.group(texel, mesh) != group.id {
             continue;
         }
 
-        let cov = coverage[compacted_index];
-        let mut diffuse = read(compacted_index);
+        let mut diffuse = read_vec3(lightmap_texels, texel);
 
         if let Some(decode) = mono_sh {
-            // offsets are in units of all texels, back faces included
-            let l0 = read(compacted_index + texels.len());
-            let l1 = read(compacted_index + texels.len() * 2);
+            let l0 = read_vec3(lightmap_texels, texel + l0_offset);
+            let l1 = read_vec3(lightmap_texels, texel + l1_offset);
 
-            let i1 = mesh.indices[(primitive_id as usize) * 3 + 1] as usize;
-            let i2 = mesh.indices[(primitive_id as usize) * 3 + 2] as usize;
-            let n0 = v0.decode_normal();
-            let n1 = mesh.vertices[i1].decode_normal();
-            let n2 = mesh.vertices[i2].decode_normal();
-
-            let u = texel.bary.x;
-            let v = texel.bary.y;
-            let w = 1.0 - u - v;
-            let mut normal = (n0 * w + n1 * u + n2 * v).normalize_or_zero();
+            let mut normal = texel_normal(texels, texel, mesh);
             normal.z = -normal.z; // unity, L1 is already flipped
 
             diffuse /= decode_mono_sh(mono_sh_ratio(l0, l1), normal, decode);
@@ -275,35 +244,20 @@ pub fn decompact_diffuse(
             continue;
         }
 
-        let index = texel.index(resolution);
-
-        let col = vec4(diffuse.x * cov, diffuse.y * cov, diffuse.z * cov, cov);
-        buffer[index] += col;
-    }
-
-    for col in buffer {
-        let w = col.w;
-
-        if w > 0.0 {
-            col.x /= w;
-            col.y /= w;
-            col.z /= w;
-        }
+        let index = texels.first(texel).index(resolution);
+        buffer[index] = diffuse.extend(texels.total_coverage(texel));
     }
 }
 
 pub fn decompact_shadowmask(
     buffer: &mut [Vec4],
     buffer_coverage: &mut [f32],
-    all: &Texels,
+    texels: &Texels,
     lightmap_texels: &[f32],
     mesh: &Mesh,
     group: &LightmapGroup,
 ) {
-    let texels = &all.visibility;
-    let coverage = &all.coverage;
     let resolution = group.settings.width as usize;
-    let group_id = group.id;
 
     let count = resolution * resolution;
 
@@ -313,42 +267,18 @@ pub fn decompact_shadowmask(
     buffer_coverage.fill(0.0);
 
     // shadowmask is only baked for front faces
-    for compacted_index in 0..all.front_count {
-        let texel = &texels[compacted_index];
-
-        let primitive_id = texel.primitive_id;
-        if primitive_id == u32::MAX {
-            continue;
-        }
-        let i0 = mesh.indices[(primitive_id as usize) * 3 + 0] as usize;
-        let v0 = mesh.vertices[i0];
-
-        if v0.group() != group_id {
+    for texel in 0..texels.front_texel_count {
+        if texels.group(texel, mesh) != group.id {
             continue;
         }
 
-        let cov = coverage[compacted_index];
-        let col_r = lightmap_texels[compacted_index * 4 + 0];
-        let col_g = lightmap_texels[compacted_index * 4 + 1];
-        let col_b = lightmap_texels[compacted_index * 4 + 2];
-        let col_a = lightmap_texels[compacted_index * 4 + 3];
-
-        let index = texel.index(resolution);
-
-        let col = vec4(col_r, col_g, col_b, col_a) * cov;
-        buffer[index] += col;
-        buffer_coverage[index] += cov;
-    }
-
-    for i in 0..buffer.len() {
-        let w = buffer_coverage[i];
-        if w > 0.0 {
-            buffer[i] /= w;
-        }
+        let index = texels.first(texel).index(resolution);
+        buffer[index] = Vec4::from_slice(&lightmap_texels[texel * 4..]);
+        buffer_coverage[index] = texels.total_coverage(texel);
     }
 }
 
-pub fn encode_directional(pixels: &mut [Vec4], normals: &[Vec4], tangent_space: bool) {
+pub fn encode_directional(pixels: &mut [Vec4], normals: &[Vec4]) {
     for (i, px) in pixels.iter_mut().enumerate() {
         let mut dir = Vec3::new(px.x, px.y, px.z);
 
@@ -359,103 +289,49 @@ pub fn encode_directional(pixels: &mut [Vec4], normals: &[Vec4], tangent_space: 
                 dir
             };
 
-            let n = if tangent_space {
-                vec3(0.0, 0.0, 1.0)
-            } else {
-                vec3(normals[i].x, normals[i].y, normals[i].z)
-            };
+            let n = normals[i].truncate();
 
             let nol = dir.dot(n);
 
-            if tangent_space {
-                // let oct = encode_hemi_octahedron(dir);
-                // px.x = oct.x * 0.5 + 0.5;
-                // px.y = oct.y * 0.5 + 0.5;
-                // px.z = nol;
-
-                px.x = dir.x * 0.5 + 0.5;
-                px.y = dir.y * 0.5 + 0.5;
-                px.z = dir.z * 0.5 + 0.5;
-                px.w = nol;
-            } else {
-                dir.z = -dir.z; // unity
-                px.x = dir.x * 0.5 + 0.5;
-                px.y = dir.y * 0.5 + 0.5;
-                px.z = dir.z * 0.5 + 0.5;
-                px.w = nol * 0.5 + 0.5;
-            }
+            dir.z = -dir.z; // unity
+            px.x = dir.x * 0.5 + 0.5;
+            px.y = dir.y * 0.5 + 0.5;
+            px.z = dir.z * 0.5 + 0.5;
+            px.w = nol * 0.5 + 0.5;
         } else {
-            if tangent_space {
-                px.x = 0.5;
-                px.y = 0.5;
-                // px.z = 0.0;
-                px.z = 0.5;
-                px.w = 0.0;
-            } else {
-                px.x = 0.5;
-                px.y = 0.5;
-                px.z = 0.5;
-                px.w = 0.5;
-            };
+            px.x = 0.5;
+            px.y = 0.5;
+            px.z = 0.5;
+            px.w = 0.5;
         }
     }
 }
 
 pub fn decompact_directional(
     buffer: &mut [Vec4],
-    all: &Texels,
+    texels: &Texels,
     lightmap_texels: &[f32],
     mesh: &Mesh,
     group: &LightmapGroup,
-    tangent_space: bool,
 ) {
-    let texels = &all.visibility;
-    let coverage = &all.coverage;
     let resolution = group.settings.width as usize;
-    let group_id = group.id;
 
     let count = resolution * resolution;
 
     let buffer = &mut buffer[0..count];
     buffer.fill(Vec4::ZERO);
 
-    let directional_offset = texels.len();
+    let directional_offset = texels.texel_count();
 
-    for compacted_index in 0..all.front_count {
-        let texel = &texels[compacted_index];
-
-        let primitive_id = texel.primitive_id;
-        if primitive_id == u32::MAX {
-            continue;
-        }
-        let i0 = mesh.indices[(primitive_id as usize) * 3 + 0] as usize;
-        let i1 = mesh.indices[(primitive_id as usize) * 3 + 1] as usize;
-        let i2 = mesh.indices[(primitive_id as usize) * 3 + 2] as usize;
-
-        let v0 = mesh.vertices[i0];
-
-        if v0.group() != group_id {
+    for texel in 0..texels.front_texel_count {
+        if texels.group(texel, mesh) != group.id {
             continue;
         }
 
-        let cov = coverage[compacted_index];
-        let diffuse = Vec3::new(
-            lightmap_texels[compacted_index * 3 + 0],
-            lightmap_texels[compacted_index * 3 + 1],
-            lightmap_texels[compacted_index * 3 + 2],
-        );
+        let diffuse = read_vec3(lightmap_texels, texel);
+        let directional = read_vec3(lightmap_texels, texel + directional_offset);
 
-        if !diffuse.x.is_finite() || !diffuse.y.is_finite() || !diffuse.z.is_finite() {
-            continue;
-        }
-
-        let directional = Vec3::new(
-            lightmap_texels[(compacted_index + directional_offset) * 3 + 0],
-            lightmap_texels[(compacted_index + directional_offset) * 3 + 1],
-            lightmap_texels[(compacted_index + directional_offset) * 3 + 2],
-        );
-
-        if !directional.x.is_finite() || !directional.y.is_finite() || !directional.z.is_finite() {
+        if !diffuse.is_finite() || !directional.is_finite() {
             continue;
         }
 
@@ -467,50 +343,8 @@ pub fn decompact_directional(
                 dir = dir.normalize_or_zero();
             }
 
-            if tangent_space {
-                let u = texel.bary.x;
-                let v = texel.bary.y;
-                let w = 1.0 - u - v;
-
-                let n0 = mesh.original_normals[i0];
-                let n1 = mesh.original_normals[i1];
-                let n2 = mesh.original_normals[i2];
-
-                dir.z = -dir.z; //unity
-
-                let normal = (n0 * w + n1 * u + n2 * v).normalize_or_zero();
-
-                let t0 = Vec4::from_array(mesh.tangents[i0]);
-                let t1 = Vec4::from_array(mesh.tangents[i1]);
-                let t2 = Vec4::from_array(mesh.tangents[i2]);
-
-                let tangent4 = t0 * w + t1 * u + t2 * v;
-                let tangent = vec3(tangent4.x, tangent4.y, tangent4.z);
-                let tangent = (tangent - normal * normal.dot(tangent)).normalize_or_zero();
-
-                let handedness = if tangent4.w < 0.0 { -1.0 } else { 1.0 };
-                let bitangent = normal.cross(tangent) * handedness;
-
-                dir = vec3(dir.dot(tangent), dir.dot(bitangent), dir.dot(normal));
-            }
-            let index = texel.index(resolution);
-
-            let col = vec4(dir.x * cov, dir.y * cov, dir.z * cov, cov);
-            buffer[index] += col;
-        }
-    }
-
-    for px in buffer {
-        let w = px.w;
-
-        if w > 0.0 {
-            px.x /= w;
-            px.y /= w;
-            px.z /= w;
-        } else {
-            px.x = 0.0;
-            px.y = 0.0;
-            px.z = 0.0;
+            let index = texels.first(texel).index(resolution);
+            buffer[index] = dir.extend(texels.total_coverage(texel));
         }
     }
 }
@@ -552,76 +386,35 @@ fn encode_combined_sh(l0: Vec3, l1: Vec3) -> Vec3 {
 
 pub fn decompact_combined_sh(
     buffer: &mut [Vec4],
-    all: &Texels,
+    texels: &Texels,
     lightmap_texels: &[f32],
     mesh: &Mesh,
     group: &LightmapGroup,
 ) {
-    let texels = &all.visibility;
-    let coverage = &all.coverage;
     let resolution = group.settings.width as usize;
-    let group_id = group.id;
 
     let count = resolution * resolution;
 
     let buffer = &mut buffer[0..count];
     buffer.fill(Vec4::ZERO);
 
-    let l0_offset = texels.len();
-    let l1_offset = texels.len() * 2;
+    let l0_offset = texels.texel_count();
+    let l1_offset = texels.texel_count() * 2;
 
-    for compacted_index in 0..all.front_count {
-        let texel = &texels[compacted_index];
-
-        let primitive_id = texel.primitive_id;
-        if primitive_id == u32::MAX {
-            continue;
-        }
-        let i0 = mesh.indices[(primitive_id as usize) * 3 + 0] as usize;
-        let v0 = mesh.vertices[i0];
-
-        if v0.group() != group_id {
+    for texel in 0..texels.front_texel_count {
+        if texels.group(texel, mesh) != group.id {
             continue;
         }
 
-        let cov = coverage[compacted_index];
+        let l0 = read_vec3(lightmap_texels, texel + l0_offset);
+        let l1 = read_vec3(lightmap_texels, texel + l1_offset);
 
-        let l0 = Vec3::new(
-            lightmap_texels[(compacted_index + l0_offset) * 3 + 0],
-            lightmap_texels[(compacted_index + l0_offset) * 3 + 1],
-            lightmap_texels[(compacted_index + l0_offset) * 3 + 2],
-        );
-
-        let l1 = Vec3::new(
-            lightmap_texels[(compacted_index + l1_offset) * 3 + 0],
-            lightmap_texels[(compacted_index + l1_offset) * 3 + 1],
-            lightmap_texels[(compacted_index + l1_offset) * 3 + 2],
-        );
-
-        if !l0.x.is_finite() || !l0.y.is_finite() || !l0.z.is_finite() {
+        if !l0.is_finite() || !l1.is_finite() {
             continue;
         }
 
-        if !l1.x.is_finite() || !l1.y.is_finite() || !l1.z.is_finite() {
-            continue;
-        }
-
-        let sh = encode_combined_sh(l0, l1);
-
-        let index = texel.index(resolution);
-
-        let col = vec4(sh.x * cov, sh.y * cov, sh.z * cov, cov);
-        buffer[index] += col;
-    }
-
-    for px in buffer {
-        let w = px.w;
-
-        if w > 0.0 {
-            px.x /= w;
-            px.y /= w;
-            px.z /= w;
-        }
+        let index = texels.first(texel).index(resolution);
+        buffer[index] = encode_combined_sh(l0, l1).extend(texels.total_coverage(texel));
     }
 }
 
@@ -860,14 +653,48 @@ pub fn block_average_fill(
     }
 }
 
+/// A lightmap texel can be shared by several triangles. The lighting is accumulated for each texel,
+/// its samples are split between the triangles by coverage, see SelectTriangle in core.slang.
 pub struct Texels {
-    // vecs with equal len
+    // one for each triangle in a texel, vecs with equal len
     // [0, front_count) front faces, [front_count, len) back faces of double sided GI triangles
     pub visibility: Vec<VisibilityTexel>,
+    // area of the lightmap texel covered by the triangle, not normalized: dilation prefers texels with more of it
     pub coverage: Vec<f32>,
     pub front_count: usize,
-    // corresponds to each lightmap group
-    // pub coverage_counts: Vec<Vec<u8>>,
+
+    // first triangle of each texel in the vecs above, with their len at the end
+    // [0, front_texel_count) front faces, the rest are back faces
+    pub texel_starts: Vec<u32>,
+    pub front_texel_count: usize,
+}
+
+impl Texels {
+    pub fn texel_count(&self) -> usize {
+        self.texel_starts.len() - 1
+    }
+
+    #[inline]
+    fn triangles(&self, texel: usize) -> Range<usize> {
+        self.texel_starts[texel] as usize..self.texel_starts[texel + 1] as usize
+    }
+
+    /// The triangle with the most coverage
+    #[inline]
+    fn first(&self, texel: usize) -> &VisibilityTexel {
+        &self.visibility[self.texel_starts[texel] as usize]
+    }
+
+    #[inline]
+    fn group(&self, texel: usize, mesh: &Mesh) -> u32 {
+        let primitive_id = self.first(texel).primitive_id as usize;
+        mesh.vertices[mesh.indices[primitive_id * 3] as usize].group()
+    }
+
+    #[inline]
+    fn total_coverage(&self, texel: usize) -> f32 {
+        self.coverage[self.triangles(texel)].iter().sum()
+    }
 }
 
 pub fn rasterize_texels(
@@ -886,13 +713,9 @@ pub fn rasterize_texels(
     };
 
     let mut visibility_and_coverage = Vec::with_capacity(approx_texels);
-    // let mut coverage = Vec::with_capacity(approx_texels);
-
-    // let mut coverage_counts = Vec::with_capacity(groups.len());
     let mut resolution_lookups = Vec::with_capacity(groups.len());
     for g in groups {
         let res = g.settings.width as usize;
-        // coverage_counts.push(vec![0u8; res * res]);
         resolution_lookups.push(res);
     }
 
@@ -1009,10 +832,6 @@ pub fn rasterize_texels(
                     y: y as u16,
                 };
 
-                // let coverage_count = &mut coverage_counts[group];
-                // let index = texel.index(res as usize);
-                // coverage_count[index] = coverage_count[index].saturating_add(1u8);
-
                 let c = area.abs().clamp(0.0, 1.0) as f32;
                 visibility_and_coverage.push((texel, c));
             }
@@ -1038,11 +857,14 @@ pub fn rasterize_texels(
     let mut visibility = Vec::with_capacity(visibility_and_coverage.len());
     let mut coverage = Vec::with_capacity(visibility_and_coverage.len());
 
-    // Keeps up to max_coverage texels per (group, cell), best coverage first.
+    let mut texel_starts = Vec::with_capacity(approx_texels.min(visibility_and_coverage.len()) + 1);
+
+    // Keeps up to max_coverage triangles per (group, cell), best coverage first.
     // `include` selects which triangles take part, so the back-face pass picks
     // its texels independently of single-sided triangles sharing the cell.
     let select = |visibility: &mut Vec<VisibilityTexel>,
                   coverage: &mut Vec<f32>,
+                  texel_starts: &mut Vec<u32>,
                   include: &dyn Fn(&VisibilityTexel) -> bool| {
         let mut prev_key = (u32::MAX, usize::MAX);
         let mut current_coverage = 0;
@@ -1059,6 +881,7 @@ pub fn rasterize_texels(
             if key != prev_key {
                 current_coverage = 0;
                 prev_key = key;
+                texel_starts.push(visibility.len() as u32);
             }
 
             if (*cov >= coverage_min_threshold && current_coverage < max_coverage)
@@ -1072,18 +895,17 @@ pub fn rasterize_texels(
     };
 
     // front faces of every triangle
-    select(&mut visibility, &mut coverage, &|_| true);
+    select(&mut visibility, &mut coverage, &mut texel_starts, &|_| true);
     let front_count = visibility.len();
+    let front_texel_count = texel_starts.len();
 
     // back faces of double sided GI triangles, appended after the front texels
     // so the bounces can cache their lighting too
-    select(&mut visibility, &mut coverage, &|t| {
+    select(&mut visibility, &mut coverage, &mut texel_starts, &|t| {
         let vertex_index = mesh.indices[t.primitive_id as usize * 3];
         mesh.vertices[vertex_index as usize].backface_gi()
     });
-
-    // todo set coverage to 1.0 for texels with only one triangle
-    // for higher precision when decompacting
+    texel_starts.push(visibility.len() as u32);
 
     // todo maybe trim the vecs to avoid larger peak memory
 
@@ -1091,103 +913,114 @@ pub fn rasterize_texels(
         visibility,
         coverage,
         front_count,
-        // coverage_counts,
+        texel_starts,
+        front_texel_count,
     }
+}
+
+/// Which triangles the samples of each texel start from, two values for each texel: its first triangle and 0,
+/// or the offset of a list if there is more than one triangle. The lists are stored after all texels:
+/// triangle count, then for every triangle but the last where its share of the samples ends, from 0 to 1.
+pub fn build_texel_triangles(texels: &Texels) -> Vec<u32> {
+    let texel_count = texels.texel_count();
+
+    let mut len = texel_count * 2;
+    for texel in 0..texel_count {
+        let count = texels.triangles(texel).len();
+        if count > 1 {
+            len += count;
+        }
+    }
+
+    let mut table = Vec::with_capacity(len);
+    let mut list = texel_count * 2;
+    for texel in 0..texel_count {
+        let count = texels.triangles(texel).len();
+        table.push(texels.texel_starts[texel]);
+        if count > 1 {
+            table.push(list as u32);
+            list += count;
+        } else {
+            table.push(0);
+        }
+    }
+
+    for texel in 0..texel_count {
+        let triangles = texels.triangles(texel);
+        if triangles.len() == 1 {
+            continue;
+        }
+        let total = texels.total_coverage(texel);
+        table.push(triangles.len() as u32);
+        let mut end = 0.0;
+        for i in triangles.start..triangles.end - 1 {
+            end += texels.coverage[i];
+            table.push((end / total).min(1.0).to_bits());
+        }
+    }
+    assert_eq!(table.len(), len);
+    table
 }
 
 pub struct Compaction {
+    // [bitmask of the covered cells, index of the first covered texel]
     pub words: Vec<[u32; 2]>,
     // per group: front faces first, then back faces (index + group count)
     pub offsets: Vec<u32>,
-    pub table_bases: Vec<u32>,
 }
 
-/// Builds the front face lookup from texels[..front_count] and the back face
-/// lookup from texels[front_count..]. Back face entries are stored after the
-/// front ones, at `group + groups.len()`.
+/// Builds the lookup from lightmap coordinates to texels. Back face entries are stored
+/// after the front ones, at `group + groups.len()`.
 pub fn build_compaction(texels: &Texels, mesh: &Mesh, groups: &[LightmapGroup]) -> Compaction {
-    let front_count = texels.front_count;
-    let mut words = Vec::new();
-    let mut offsets = Vec::with_capacity(groups.len() * 2);
-    let mut table_bases = Vec::with_capacity(groups.len() * 2);
+    let mut compaction = Compaction {
+        words: Vec::new(),
+        offsets: Vec::with_capacity(groups.len() * 2),
+    };
 
-    for (base, slice) in [
-        (0, &texels.visibility[..front_count]),
-        (front_count, &texels.visibility[front_count..]),
-    ] {
-        let words_base = words.len() as u32;
-        let (part, part_offsets, table_base) = build_compaction_part(slice, base, mesh, groups);
-        words.extend_from_slice(&part);
-        for o in part_offsets {
-            offsets.push(if o == u32::MAX {
-                u32::MAX
-            } else {
-                o + words_base
-            });
-            table_bases.push(table_base + words_base);
-        }
-    }
+    let front_count = texels.front_texel_count;
+    build_compaction_part(&mut compaction, texels, 0..front_count, mesh, groups);
+    let back = front_count..texels.texel_count();
+    build_compaction_part(&mut compaction, texels, back, mesh, groups);
 
-    Compaction {
-        words,
-        offsets,
-        table_bases,
-    }
+    compaction
 }
 
 /// Groups without any texel get offset u32::MAX and no bitmask.
+/// Relies on rasterize_texels output being sorted by (group, Morton cell).
 fn build_compaction_part(
-    visibility: &[VisibilityTexel],
-    base: usize,
+    compaction: &mut Compaction,
+    texels: &Texels,
+    range: Range<usize>,
     mesh: &Mesh,
     groups: &[LightmapGroup],
-) -> (Vec<[u32; 2]>, Vec<u32>, u32) {
-    let mut per_group: Vec<Vec<[u32; 2]>> = vec![Vec::new(); groups.len()];
+) {
+    let words = &mut compaction.words;
+    let mut texel = range.start;
 
-    // One entry per occupied cell: [start, count].
-    // Relies on rasterize_texels output being sorted by (group, Morton cell),
-    // with the best-coverage texel first in each run.
-    let mut table: Vec<[u32; 2]> = Vec::new();
-    let mut run: Option<(usize, usize)> = None;
+    for (group_index, group) in groups.iter().enumerate() {
+        let resolution = group.settings.width as usize;
+        let offset = words.len();
+        let mut rank = texel as u32;
 
-    for (i, t) in visibility.iter().enumerate() {
-        let v0 = &mesh.vertices[mesh.indices[t.primitive_id as usize * 3] as usize];
-        let g = v0.group() as usize;
-        let res = groups[g].settings.width as usize;
-        let cell = t.cell(res);
-
-        let g_words = &mut per_group[g];
-        if g_words.is_empty() {
-            *g_words = vec![[0u32; 2]; morton_cell_count(res).div_ceil(32)];
+        while texel < range.end && texels.group(texel, mesh) as usize == group_index {
+            if words.len() == offset {
+                words.resize(offset + morton_cell_count(resolution).div_ceil(32), [0; 2]);
+            }
+            let cell = texels.first(texel).cell(resolution);
+            words[offset + (cell >> 5)][0] |= 1u32 << (cell & 31);
+            texel += 1;
         }
-        g_words[cell >> 5][0] |= 1u32 << (cell & 31);
 
-        if run != Some((g, cell)) {
-            run = Some((g, cell));
-            table.push([(base + i) as u32, 1]);
-        } else {
-            table.last_mut().unwrap()[1] += 1;
-        }
-    }
-
-    let mut words: Vec<[u32; 2]> = Vec::new();
-    let mut offsets = Vec::with_capacity(groups.len());
-    let mut cells = 0u32;
-    for g_words in per_group.iter_mut() {
-        if g_words.is_empty() {
-            offsets.push(u32::MAX);
+        if words.len() == offset {
+            compaction.offsets.push(u32::MAX);
             continue;
         }
-        offsets.push(words.len() as u32);
-        for w in g_words.iter_mut() {
-            w[1] = cells; // global cell rank at the start of this word
-            cells += w[0].count_ones();
+        compaction.offsets.push(offset as u32);
+        for word in &mut words[offset..] {
+            word[1] = rank;
+            rank += word[0].count_ones();
         }
-        words.extend_from_slice(g_words);
+        assert_eq!(rank as usize, texel);
     }
-    assert_eq!(cells as usize, table.len());
-
-    let table_base = words.len() as u32;
-    words.extend_from_slice(&table);
-    (words, offsets, table_base)
+    assert_eq!(texel, range.end);
 }

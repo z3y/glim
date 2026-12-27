@@ -18,9 +18,9 @@ use crate::mesh::GEOMETRIES_VARIANTS;
 use crate::meta::{MetaType, write_unity_texture_meta};
 use crate::raster::{
     Texels, block_average_fill, block_average_fill_copy_len, build_compaction,
-    decompact_combined_sh, decompact_diffuse, decompact_directional, decompact_shadowmask,
-    dilate_shadowmask, dilate_texture, encode_directional, luminance, rasterize_texels,
-    render_normals,
+    build_texel_triangles, decompact_combined_sh, decompact_diffuse, decompact_directional,
+    decompact_shadowmask, dilate_shadowmask, dilate_texture, encode_directional, luminance,
+    rasterize_texels, render_normals,
 };
 use crate::seams::{Seam, fix_seams};
 use crate::scene::{Scene, build_meshes};
@@ -243,7 +243,7 @@ pub struct LightmapGroup {
 pub struct LightmapInfo {
     pub resolution: [u32; 2],
     pub compaction_offset: u32,
-    pub table_base: u32,
+    pub pad: u32,
 }
 
 #[inline]
@@ -1275,36 +1275,28 @@ impl Glim {
             Mesh {
                 vertices: Vec::new(),
                 indices: Vec::new(),
-                tangents: Vec::new(),
                 main_uvs: Vec::new(),
-                original_normals: Vec::new(),
                 transparent: false,
                 no_shadows: false,
             },
             Mesh {
                 vertices: Vec::new(),
                 indices: Vec::new(),
-                tangents: Vec::new(),
                 main_uvs: Vec::new(),
-                original_normals: Vec::new(),
                 transparent: true,
                 no_shadows: false,
             },
             Mesh {
                 vertices: Vec::new(),
                 indices: Vec::new(),
-                tangents: Vec::new(),
                 main_uvs: Vec::new(),
-                original_normals: Vec::new(),
                 transparent: false,
                 no_shadows: true,
             },
             Mesh {
                 vertices: Vec::new(),
                 indices: Vec::new(),
-                tangents: Vec::new(),
                 main_uvs: Vec::new(),
-                original_normals: Vec::new(),
                 transparent: true,
                 no_shadows: true,
             },
@@ -1524,7 +1516,12 @@ fn save_tga(path: &PathBuf, w: usize, h: usize, pixels: &[Vec4], alpha: bool) ->
     Ok(())
 }
 
-fn bake_shadowmasks(app: &mut Glim, texels: &Texels, buffer: &mut Vec<Vec4>) {
+fn bake_shadowmasks(
+    app: &mut Glim,
+    texels: &Texels,
+    texel_triangles: &Buffer,
+    buffer: &mut Vec<Vec4>,
+) {
     if app.job.is_cancelled() {
         return;
     }
@@ -1541,12 +1538,12 @@ fn bake_shadowmasks(app: &mut Glim, texels: &Texels, buffer: &mut Vec<Vec4>) {
         return;
     }
 
-    let visibility_texels_count = texels.front_count;
+    let texels_count = texels.front_texel_count;
 
     let mut shadowmask_buffer = Buffer::empty(
         &app.vk,
         "Indirect Buffer".to_owned(),
-        (visibility_texels_count * size_of::<f32>() * 4) as u64,
+        (texels_count * size_of::<f32>() * 4) as u64,
         vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
             | vk::BufferUsageFlags::TRANSFER_SRC
             | vk::BufferUsageFlags::TRANSFER_DST,
@@ -1582,8 +1579,7 @@ fn bake_shadowmasks(app: &mut Glim, texels: &Texels, buffer: &mut Vec<Vec4>) {
         pub sample_count: u32,
 
         pub lights: vk::DeviceAddress,
-        pub pad1: u32,
-        pub pad2: u32,
+        pub texel_triangles: vk::DeviceAddress,
     }
 
     let albedos = app.albedo_array.views();
@@ -1612,20 +1608,19 @@ fn bake_shadowmasks(app: &mut Glim, texels: &Texels, buffer: &mut Vec<Vec4>) {
     );
     update_compute_shader(&app.vk, &shader, &shader_bindings);
 
-    let groups_x = (visibility_texels_count as u32 + 63) / 64;
+    let groups_x = (texels_count as u32 + 63) / 64;
 
     let mut push = PushConstants {
         rt: app.rt_data(),
         lights_start: 0,
         lights_count: app.cpu_lights.len() as u32,
-        compacted_count: visibility_texels_count as u32,
+        compacted_count: texels_count as u32,
         pad0: 0,
         pixels: shadowmask_buffer.gpu_address,
         sample_index: 0,
         sample_count: shadowmask_samples,
         lights: app.gpu_lights.gpu_address,
-        pad1: 0,
-        pad2: 0,
+        texel_triangles: texel_triangles.gpu_address,
     };
 
     let start = Instant::now();
@@ -1700,7 +1695,7 @@ fn bake_shadowmasks(app: &mut Glim, texels: &Texels, buffer: &mut Vec<Vec4>) {
     let readback_buffer_slice: &[f32] = unsafe {
         std::slice::from_raw_parts(
             readback_buffer.ptr as *const f32,
-            visibility_texels_count * 4,
+            texels_count * 4,
         )
     };
 
@@ -1762,7 +1757,7 @@ fn zero_buffer(vk: &VulkanContext, buffer: &Buffer) {
     vk.end_single_use_cmd(cmd);
 }
 
-fn init_samples(app: &Glim, visibility_texels_count: usize) {
+fn init_samples(app: &Glim, visibility_count: usize) {
     #[repr(C, align(16))]
     pub struct PushConstants {
         pub rt: RayTracingData,
@@ -1797,11 +1792,11 @@ fn init_samples(app: &Glim, visibility_texels_count: usize) {
     let push = PushConstants {
         rt: app.rt_data(),
         visibility: app.compacted_visibility.gpu_address,
-        compacted_count: visibility_texels_count as u32,
+        compacted_count: visibility_count as u32,
         leak_detection: app.config.leak_detection as u32,
     };
 
-    let groups_x = (visibility_texels_count as u32 + 63) / 64;
+    let groups_x = (visibility_count as u32 + 63) / 64;
 
     let vk = &app.vk.device;
     let push_bytes = as_bytes(&push);
@@ -1832,7 +1827,12 @@ fn init_samples(app: &Glim, visibility_texels_count: usize) {
     shader.destroy(&app.vk);
 }
 
-fn bake_direct_emission(app: &mut Glim, visibility_texels_count: usize, lightmap: &Buffer) {
+fn bake_direct_emission(
+    app: &mut Glim,
+    texels_count: usize,
+    texel_triangles: &Buffer,
+    lightmap: &Buffer,
+) {
     if app.job.is_cancelled() {
         return;
     }
@@ -1856,6 +1856,7 @@ fn bake_direct_emission(app: &mut Glim, visibility_texels_count: usize, lightmap
         pub lightmap: vk::DeviceAddress,
         pub light_tree: vk::DeviceAddress,
         pub primitive_to_leaf: vk::DeviceAddress,
+        pub texel_triangles: vk::DeviceAddress,
     }
 
     let shader_bindings = ShaderBindings {
@@ -1882,16 +1883,17 @@ fn bake_direct_emission(app: &mut Glim, visibility_texels_count: usize, lightmap
 
     let mut push = PushConstants {
         rt: app.rt_data(),
-        compacted_count: visibility_texels_count as u32,
+        compacted_count: texels_count as u32,
         sample_index: 0,
         max_samples: app.config.direct_emission_samples,
         pad0: 0,
         lightmap: lightmap.gpu_address,
         light_tree: app.light_tree_nodes.gpu_address,
         primitive_to_leaf: app.primitive_to_leaf.gpu_address,
+        texel_triangles: texel_triangles.gpu_address,
     };
 
-    let groups_x = (visibility_texels_count as u32 + 63) / 64;
+    let groups_x = (texels_count as u32 + 63) / 64;
     let shader = &bake_direct_emission_shader;
 
     let start = Instant::now();
@@ -1940,7 +1942,8 @@ fn bake_direct_emission(app: &mut Glim, visibility_texels_count: usize, lightmap
 
 fn bake_direct_lights(
     app: &mut Glim,
-    visibility_texels_count: usize,
+    texels_count: usize,
+    texel_triangles: &Buffer,
     lights_start: usize,
     lights_count: usize,
     samples: u32,
@@ -1965,8 +1968,7 @@ fn bake_direct_lights(
         pub mixed: u32,
 
         pub lightmap: vk::DeviceAddress,
-        pub pad0: u32,
-        pub pad1: u32,
+        pub texel_triangles: vk::DeviceAddress,
 
         pub lights: vk::DeviceAddress,
         pub lights_start: u32,
@@ -1998,19 +2000,18 @@ fn bake_direct_lights(
 
     let mut push = PushConstants {
         rt: app.rt_data(),
-        texel_count: visibility_texels_count as u32,
+        texel_count: texels_count as u32,
         sample_index: 0,
         max_samples: samples,
         mixed: mixed as u32,
         lightmap: lightmap.gpu_address,
-        pad0: 0,
-        pad1: 0,
+        texel_triangles: texel_triangles.gpu_address,
         lights: app.gpu_lights.gpu_address,
         lights_start: lights_start as u32,
         lights_end: (lights_start + lights_count) as u32,
     };
 
-    let groups_x = (visibility_texels_count as u32 + 63) / 64;
+    let groups_x = (texels_count as u32 + 63) / 64;
     let shader = &bake_direct_light_shader;
 
     let start = Instant::now();
@@ -2059,7 +2060,8 @@ fn bake_direct_lights(
 fn bake_indirect(
     app: &mut Glim,
     lightmap: &Buffer,
-    visibility_texels_count: usize,
+    texels_count: usize,
+    texel_triangles: &Buffer,
     mixed_start: usize,
     mixed_count: usize,
     compaction_buffer: &Buffer,
@@ -2074,7 +2076,7 @@ fn bake_indirect(
     }
 
     // 2 buffers to keep previous and next bounce diffuse
-    let indirect_texels_count = visibility_texels_count * 2;
+    let indirect_texels_count = texels_count * 2;
 
     let mut indirect_buffer = Buffer::empty(
         &app.vk,
@@ -2089,7 +2091,7 @@ fn bake_indirect(
     let region = vk::BufferCopy {
         src_offset: 0,
         dst_offset: 0,
-        size: (size_of::<f32>() * 3 * visibility_texels_count) as u64,
+        size: (size_of::<f32>() * 3 * texels_count) as u64,
     };
     unsafe {
         app.vk
@@ -2101,7 +2103,8 @@ fn bake_indirect(
     Log::msg(&format!("Baking {} Mixed Lights", mixed_count));
     bake_direct_lights(
         app,
-        visibility_texels_count,
+        texels_count,
+        texel_triangles,
         mixed_start,
         mixed_count,
         app.config.direct_light_samples,
@@ -2123,6 +2126,7 @@ fn bake_indirect(
 
         pub lightmaps_info: vk::DeviceAddress,
         pub lightmap: vk::DeviceAddress,
+        pub texel_triangles: vk::DeviceAddress,
     }
 
     let shader_bindings = ShaderBindings {
@@ -2147,11 +2151,11 @@ fn bake_indirect(
     );
     update_compute_shader(&app.vk, &indirect_shader, &shader_bindings);
 
-    let groups_x = (visibility_texels_count as u32 + 63) / 64;
+    let groups_x = (texels_count as u32 + 63) / 64;
 
     let mut push = PushConstants {
         rt: app.rt_data(),
-        compacted_count: visibility_texels_count as u32,
+        compacted_count: texels_count as u32,
         sample_index: 0,
         sample_count: app.config.indirect_samples,
         bounce_index: 0,
@@ -2159,6 +2163,7 @@ fn bake_indirect(
         compaction: compaction_buffer.gpu_address,
         lightmaps_info: lightmaps_info.gpu_address,
         lightmap: lightmap.gpu_address,
+        texel_triangles: texel_triangles.gpu_address,
     };
 
     let bounce_samples: Vec<u32> = (0..app.config.bounce_count)
@@ -2525,7 +2530,7 @@ fn render_lightmaps(app: &mut Glim) {
         app.config.coverage_min_threshold.clamp(0.0, 1.0),
         app.config.coverage_max_samples.clamp(1, 32),
     );
-    let texels_count = texels.visibility.len();
+    let texels_count = texels.texel_count();
 
     let compaction = build_compaction(&texels, &app.gpu_mesh.merged_mesh, &app.groups);
 
@@ -2539,7 +2544,7 @@ fn render_lightmaps(app: &mut Glim) {
             infos.push(LightmapInfo {
                 resolution: [group.width, group.height],
                 compaction_offset: compaction.offsets[i],
-                table_base: compaction.table_bases[i],
+                pad: 0,
             });
         }
 
@@ -2568,11 +2573,20 @@ fn render_lightmaps(app: &mut Glim) {
 
     drop(compaction);
 
+    let mut texel_triangles_buffer = Buffer::new(
+        &app.vk,
+        "Texel Triangles Buffer".to_owned(),
+        &build_texel_triangles(&texels),
+        vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+        vk::MemoryPropertyFlags::DEVICE_LOCAL,
+    );
+
     Log::msg(&format!(
-        "Created {} texels for baking ({} front, {} back face).",
+        "Created {} texels for baking ({} front, {} back face) from {} triangle samples.",
         texels_count,
-        texels.front_count,
-        texels_count - texels.front_count
+        texels.front_texel_count,
+        texels_count - texels.front_texel_count,
+        texels.visibility.len()
     ));
 
     let visibility_buffer = Buffer::new(
@@ -2601,9 +2615,14 @@ fn render_lightmaps(app: &mut Glim) {
     );
     zero_buffer(&app.vk, &lightmap_texels);
 
-    init_samples(app, texels_count);
+    init_samples(app, texels.visibility.len());
 
-    bake_direct_emission(app, texels_count, &lightmap_texels);
+    bake_direct_emission(
+        app,
+        texels_count,
+        &texel_triangles_buffer,
+        &lightmap_texels,
+    );
 
     let export_debug_textures = false;
 
@@ -2635,6 +2654,7 @@ fn render_lightmaps(app: &mut Glim) {
     bake_direct_lights(
         app,
         texels_count,
+        &texel_triangles_buffer,
         0,
         count,
         app.config.direct_light_samples,
@@ -2646,6 +2666,7 @@ fn render_lightmaps(app: &mut Glim) {
     bake_direct_lights(
         app,
         texels_count,
+        &texel_triangles_buffer,
         area_start,
         area_count,
         app.config.direct_emission_samples,
@@ -2657,6 +2678,7 @@ fn render_lightmaps(app: &mut Glim) {
         app,
         &lightmap_texels,
         texels_count,
+        &texel_triangles_buffer,
         mixed_start,
         mixed_count,
         &compaction_buffer,
@@ -2673,13 +2695,15 @@ fn render_lightmaps(app: &mut Glim) {
     );
 
     let mut buffer = vec![Vec4::ZERO; max_resolution * max_resolution];
-    bake_shadowmasks(app, &texels, &mut buffer);
+    bake_shadowmasks(app, &texels, &texel_triangles_buffer, &mut buffer);
 
     // Everything is traced at this point. The denoiser needs a lot of VRAM,
     // free what is only used for tracing before it's loaded.
     app.compacted_visibility.destroy(&app.vk);
     compaction_buffer.destroy(&app.vk);
     drop(compaction_buffer);
+    texel_triangles_buffer.destroy(&app.vk);
+    drop(texel_triangles_buffer);
     lightmaps_info.destroy(&app.vk);
     drop(lightmaps_info);
     app.albedo_array.destroy(&app.vk);
@@ -2889,14 +2913,12 @@ fn render_lightmaps(app: &mut Glim) {
         app.benchmarks.push(("Diffuse Save", elapsed));
 
         if app.config.lightmap_mode == LightmapMode::DominantDirection {
-            let tangent_space = false;
             decompact_directional(
                 &mut buffer,
                 &texels,
                 &readback_buffer_slice,
                 &app.gpu_mesh.merged_mesh,
                 &group,
-                tangent_space,
             );
 
             if settings.denoise {
@@ -2930,10 +2952,10 @@ fn render_lightmaps(app: &mut Glim) {
                 save_tga(&full_path, resolution, resolution, &buffer_copy, false).unwrap();
             }
 
-            encode_directional(&mut buffer, &buffer_copy, tangent_space);
+            encode_directional(&mut buffer, &buffer_copy);
 
             if settings.fix_seams {
-                let channels = if tangent_space { 3 } else { 4 };
+                let channels = 4;
                 fix_seams(
                     &mut buffer,
                     resolution as u32,
@@ -2949,12 +2971,10 @@ fn render_lightmaps(app: &mut Glim) {
                 block_average_fill(&mut buffer, &mut buffer_copy, &mask, resolution);
             }
 
-            let alpha = if tangent_space { false } else { true };
-
             let full_path = app
                 .output_dir
                 .join(format!("Lightmap-{}_Directional.tga", group_index));
-            save_tga(&full_path, resolution, resolution, &buffer, alpha).unwrap();
+            save_tga(&full_path, resolution, resolution, &buffer, true).unwrap();
             write_unity_texture_meta(MetaType::Directional, &full_path, &group.directional_guid);
         }
 
