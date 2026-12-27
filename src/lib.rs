@@ -1800,7 +1800,7 @@ fn init_samples(app: &Glim, visibility_count: usize) {
 
     // Texels next to geometry trace a few hundred rays, a single dispatch for all of them could take long enough for
     // the driver to time out.
-    const CHUNK: u32 = 1 << 18;
+    const CHUNK: u32 = 1 << 16;
 
     let vk = &app.vk.device;
     let count = visibility_count as u32;

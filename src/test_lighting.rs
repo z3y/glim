@@ -960,26 +960,38 @@ mod tests {
         assert!(hidden > 0);
     }
 
-    /// The wall is thinner than a texel and only one side is lit, a texel can't mix both of them
+    /// The wall is thinner than a texel and only one side is lit, a texel can't mix both of them. An inverted wall is
+    /// like the pockets of a thin mesh that goes through itself, the texels next to it are not inside of anything.
     fn lighting_leak_thin_wall(hardware_rt: bool) {
-        let mut scene = TestScene::new(128, hardware_rt);
-        let cell = texel_floor(&mut scene, 32, 0.0, 1);
-        solid_box(&mut scene, vec3(9.6, -3.0, -9.0), vec3(9.75, 9.0, 41.0));
-        scene.quad(vec3(9.7, 8.0, -9.0), Vec3::X * 50.0, Vec3::Z * 50.0, 4, DIFFUSE);
-        sun_from_above(&mut scene);
-        let baked = scene.bake("lighting_leak_thin_wall");
-
-        let sun = baked.texel(cell, 0, 16);
-        assert!(sun > 0.0);
-        for y in 0..32 {
-            for x in 0..32 {
-                // the diagonal of the floor has one triangle on each side
-                if x == y {
-                    continue;
+        for inverted in [false, true] {
+            let mut scene = TestScene::new(128, hardware_rt);
+            let cell = texel_floor(&mut scene, 32, 0.0, 1);
+            let start = scene.indices.len();
+            solid_box(&mut scene, vec3(9.6, -3.0, -9.0), vec3(9.75, 9.0, 41.0));
+            if inverted {
+                for triangle in scene.indices[start..].chunks_exact_mut(3) {
+                    triangle.swap(0, 1);
                 }
-                let expected = if x < 10 { sun } else { 0.0 };
-                let value = baked.texel(cell, x, y);
-                assert!((value - expected).abs() < sun * 0.01, "{x} {y} is {value}");
+                for normal in &mut scene.normals[4..] {
+                    *normal = -*normal;
+                }
+            }
+            scene.quad(vec3(9.7, 8.0, -9.0), Vec3::X * 50.0, Vec3::Z * 50.0, 4, DIFFUSE);
+            sun_from_above(&mut scene);
+            let baked = scene.bake(&format!("lighting_leak_thin_wall_{inverted}"));
+
+            let sun = baked.texel(cell, 0, 16);
+            assert!(sun > 0.0);
+            for y in 0..32 {
+                for x in 0..32 {
+                    // the diagonal of the floor has one triangle on each side
+                    if x == y {
+                        continue;
+                    }
+                    let expected = if x < 10 { sun } else { 0.0 };
+                    let value = baked.texel(cell, x, y);
+                    assert!((value - expected).abs() < sun * 0.01, "{inverted} {x} {y} is {value}");
+                }
             }
         }
     }

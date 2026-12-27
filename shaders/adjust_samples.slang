@@ -29,7 +29,9 @@ static const uint INSIDE_MIN_BACKFACES = 5;
 // distance to continue after a wall, in texels
 static const float EXIT_OFFSET = 0.02;
 // surfaces to follow in one direction
-static const uint MAX_HITS = 4;
+static const uint MAX_HITS = 6;
+// largest inverted pocket of a mesh that goes through itself, in texels
+static const float POCKET_SIZE = 0.25;
 
 static const uint SEARCH_DIRECTIONS = 12;
 static const float2 Directions[8] = {
@@ -91,7 +93,9 @@ struct SamplePlane
 
     // Follows a ray through the objects it enters. True if it leaves one through a back face that it never entered, so it
     // started inside of it or behind a wall. nearest is the distance to the first surface.
-    bool StartsBehindBackface(float3 position, float3 direction, float rayLength, float stepOffset, out float nearest)
+    // Thin meshes that go through themselves have small inverted pockets, which are left through a front face right after
+    // the back face. Those are skipped, pocketSize is the largest one.
+    bool StartsBehindBackface(float3 position, float3 direction, float rayLength, float pocketSize, out float nearest)
     {
         nearest = float ::maxValue;
 
@@ -101,6 +105,11 @@ struct SamplePlane
 
         int entered = 0;
         float travel = 0.0;
+        float leftAt = float ::maxValue;
+        uint lastPrimitive = ~0u;
+        // the pockets can be a lot thinner than the offset RayOffset uses, only step over the rounding error
+        float3 size = abs(position) + rayLength;
+        float stepOffset = max(size.x, max(size.y, size.z)) * 2e-6;
         [loop]
         for (uint i = 0; i < MAX_HITS && travel < rayLength; i++)
         {
@@ -113,29 +122,37 @@ struct SamplePlane
             }
 
             travel += hit.t;
-            if (IsObstacle(hit))
+            // the step can still be too short, but a ray never hits a triangle twice
+            if (hit.primitiveID != lastPrimitive && IsObstacle(hit))
             {
                 nearest = min(nearest, travel);
-                entered += hit.frontFace ? 1 : -1;
-                if (entered < 0)
+                // still outside after the largest pocket
+                if (entered < 0 && travel - leftAt > pocketSize)
                 {
                     return true;
                 }
+                entered += hit.frontFace ? 1 : -1;
+                if (entered == -1 && !hit.frontFace)
+                {
+                    leftAt = travel;
+                }
             }
+            lastPrimitive = hit.primitiveID;
             travel += stepOffset;
         }
-        return false;
+        return entered < 0;
     }
 
-    // Number of rays over the hemisphere that start behind a back face, high inside closed geometry or behind a wall
-    uint CountBackfaces(float3 position, float rayLength)
+    // Number of rays over the hemisphere that start behind a back face, high inside closed geometry or behind a wall.
+    // Stops counting at the limit.
+    uint CountBackfaces(float3 position, float rayLength, float pocketSize, uint limit = INSIDE_RAYS)
     {
         float3 tangent = normalize(edge1);
         float3 bitangent = cross(Ng, tangent);
 
         uint count = 0;
         [loop]
-        for (uint i = 0; i < INSIDE_RAYS; i++)
+        for (uint i = 0; i < INSIDE_RAYS && count < limit; i++)
         {
             // Fibonacci spiral
             float z = (float(i) + 0.5) / float(INSIDE_RAYS);
@@ -144,7 +161,7 @@ struct SamplePlane
             float3 direction = tangent * (cos(phi) * r) + bitangent * (sin(phi) * r) + Ng * z;
 
             float nearest;
-            if (StartsBehindBackface(position, direction, rayLength, rayLength * 0.001, nearest))
+            if (StartsBehindBackface(position, direction, rayLength, pocketSize, nearest))
             {
                 count++;
             }
@@ -291,6 +308,40 @@ uint FindUsableCells(SamplePlane plane, TexelSpace space, float2 bary, bool move
     return cells;
 }
 
+// A thin object can cover the sample but only a small part of the texel. Returns false if all of the texel is inside,
+// otherwise bary moves to the closest cell that isn't.
+bool FindVisibleCell(SamplePlane plane, TexelSpace space, float insideRayLength, float pocketSize, inout float2 bary)
+{
+    float2 texel = space.Texel(bary);
+    float2 gridMin = bary + space.BaryStep(floor(texel) - texel);
+    float cellSize = 1.0 / float(SAMPLE_GRID);
+    float2 stepU = space.BaryStep(float2(cellSize, 0.0));
+    float2 stepV = space.BaryStep(float2(0.0, cellSize));
+
+    float3 start = plane.Position(bary);
+    float closest = float ::maxValue;
+    float2 closestBary = bary;
+    [loop]
+    for (uint cell = 0; cell < SAMPLE_CELLS; cell++)
+    {
+        float2 cellMin = gridMin + stepU * float(cell % SAMPLE_GRID) + stepV * float(cell / SAMPLE_GRID);
+        float2 center;
+        if (!ClipCell(cellMin, stepU, stepV, center))
+        {
+            continue;
+        }
+        float3 position = plane.Position(center);
+        float distance = length(position - start);
+        if (distance < closest && plane.CountBackfaces(position, insideRayLength, pocketSize, INSIDE_MIN_BACKFACES) < INSIDE_MIN_BACKFACES)
+        {
+            closest = distance;
+            closestBary = center;
+        }
+    }
+    bary = closestBary;
+    return closest < float ::maxValue;
+}
+
 // One direction along the plane to look for geometry and a way out of it, in texels
 struct SearchDirection
 {
@@ -329,7 +380,7 @@ struct SearchDirection
 
 // Follows the plane in each search direction to the closest point that isn't inside geometry, through several overlapping
 // objects if needed. Returns false if there is none.
-bool FindExit(SamplePlane plane, TexelSpace space, LeakDetection mode, float insideRayLength, uint backfaces, inout float2 bary)
+bool FindExit(SamplePlane plane, TexelSpace space, LeakDetection mode, float insideRayLength, float pocketSize, uint backfaces, inout float2 bary)
 {
     float2 texel = space.Texel(bary);
     float2 startBary = bary;
@@ -373,7 +424,7 @@ bool FindExit(SamplePlane plane, TexelSpace space, LeakDetection mode, float ins
             }
 
             float2 exitBary = startBary + baryStep * travel;
-            uint count = plane.CountBackfaces(plane.Position(exitBary), insideRayLength);
+            uint count = plane.CountBackfaces(plane.Position(exitBary), insideRayLength, pocketSize);
             if (count < INSIDE_MIN_BACKFACES)
             {
                 closest = travel * worldPerTexel;
@@ -451,7 +502,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
             longestRay = max(longestRay, rayLength);
 
             float nearest;
-            if (plane.StartsBehindBackface(position, offset / worldPerTexel, rayLength, EXIT_OFFSET * worldPerTexel, nearest))
+            if (plane.StartsBehindBackface(position, offset / worldPerTexel, rayLength, POCKET_SIZE * worldPerTexel, nearest))
             {
                 backface = true;
             }
@@ -462,12 +513,17 @@ void main(uint3 threadID: SV_DispatchThreadID)
         {
             // longer, so a wall at the end of the search distance still covers most of the directions behind it
             float insideRayLength = longestRay * 4.0;
-            uint backfaces = plane.CountBackfaces(position, insideRayLength);
-            if (backfaces >= INSIDE_MIN_BACKFACES && FindExit(plane, space, Push.leakDetection, insideRayLength, backfaces, bary))
+            float pocketSize = POCKET_SIZE * max(length(plane.Offset(space.BaryStep(float2(1, 0)))), length(plane.Offset(space.BaryStep(float2(0, 1)))));
+            uint backfaces = plane.CountBackfaces(position, insideRayLength, pocketSize);
+            if (backfaces >= INSIDE_MIN_BACKFACES)
             {
-                // it can still be in the same texel, then the part of it outside the wall is used
-                moved = !IsInsideTriangle(bary) || any(floor(space.Texel(bary)) != floor(texel));
                 testGeometry = true;
+                if (!FindVisibleCell(plane, space, insideRayLength, pocketSize, bary) &&
+                    FindExit(plane, space, Push.leakDetection, insideRayLength, pocketSize, backfaces, bary))
+                {
+                    // it can still be in the same texel, then the part of it outside the wall is used
+                    moved = !IsInsideTriangle(bary) || any(floor(space.Texel(bary)) != floor(texel));
+                }
             }
         }
     }

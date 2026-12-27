@@ -58,8 +58,8 @@ During the bake these textures are sampled with point filtering instead of bilin
 Before the bake, a compute pass finds the part of each texel that samples can start from. It's stored as a 5x5 grid of cells with one bit each, and every sample picks a random position in the usable cells. This doesn't trace any rays during the bake.
 
 1. Short rays are traced from the sample along the triangle's surface, in the directions of the lightmap U and V axes, both diagonals and the corners of the search area below. If there is no geometry close by, only the cells that the triangle doesn't cover are removed.
-2. If one of them leaves an object through a **back face** without entering it first, 32 rays over the hemisphere check if the sample really is inside geometry or behind a wall. A single open mesh close by is not enough.
-3. A sample inside geometry is moved to the closest point along the surface that passes the same test, through several overlapping objects if needed. It keeps its triangle and normal, only the barycentrics are outside of the triangle.
+2. If one of them leaves an object through a **back face** without entering it first, 32 rays over the hemisphere check if the sample really is inside geometry or behind a wall. A single open mesh close by is not enough. Small inverted pockets, which thin meshes like cloth have where they go through themselves, are skipped.
+3. If only a part of the texel is inside, the closest cell outside is used. Otherwise the sample is moved to the closest point along the surface that passes the same test, through several overlapping objects if needed. It keeps its triangle and normal, only the barycentrics are outside of the triangle.
 4. Cells next to geometry are removed if there is something between them and the sample, or if a wall goes through them. All cells are on the same side of a thin wall.
 
 Hits on double sided GI materials are ignored, since their back faces are valid surfaces.

@@ -27,8 +27,10 @@
   - Texels cut by other geometry are now jittered inside the visible part. Before, they used a single position, or moved even if part of the texel was visible
   - Moved samples keep their triangle, with barycentrics outside of it that extend its plane, instead of a position and a packed normal. They now have the geometric normal, anti aliasing and the shadow terminator offset
   - A back face hit no longer moves the texel by itself. 32 hemisphere rays have to confirm that it's inside geometry, and the new position is tested the same way. Rays are followed through overlapping objects
+  - Thin meshes that go through themselves, such as cloth with tight folds, no longer have texels moved to the other side. They have small inverted pockets, where a ray hits a back face first and a front face right after it. Pockets up to a quarter of a texel are now skipped when testing if a texel is inside geometry
+  - If a thin object only covers the center of a texel, the samples start from the closest cell outside of it instead of right next to the wall
   - Leak Detection is now a setting with Off, Bilinear and Block Compression. Block Compression searches 4 texels along both lightmap axes, the diagonals only reached 2.8 before. 4 more rays go to the corners of the search area, which always finds a way out of a convex object if any part of the area is visible
-  - The pass is split into dispatches of 262144 entries to avoid driver timeouts
+  - The pass is split into dispatches of 65536 entries to avoid driver timeouts
 - Less noise from area and disc lights at the same sample count
   - Solid angle samples of rectangle lights are warped by a bilinear approximation of the receiver cosine
   - Disc lights are sampled directly by area unless the texel is closer than 1.5x the radius. Before, the solid angle of the bounding square was sampled at any distance, and far away about 21% of the samples missed the disc
