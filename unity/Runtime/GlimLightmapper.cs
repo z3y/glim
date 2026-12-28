@@ -19,8 +19,14 @@ namespace Glim
     public enum LeakDetection : uint
     {
         [InspectorName("Off")] Off = 0,
-        [InspectorName("Block Compression")] BlockCompression = 1,
-        [InspectorName("Bilinear")] Bilinear = 2,
+        [InspectorName("4x4 Block")] BlockCompression = 1,
+        [InspectorName("Texel")] Bilinear = 2,
+    }
+
+    public enum LightmapFiltering : uint
+    {
+        Bilinear = 0,
+        Bicubic = 1,
     }
 
     public enum LightmapMode : uint
@@ -139,17 +145,19 @@ Affects lightmaps, light probes and light volumes.")]
 
         [Tooltip(
 @"Moves texels that are inside geometry to the closest visible surface, so they don't darken the texels next to them.
-Block Compression: covers the 4x4 blocks of BC6H and BC7.
-Bilinear: only covers bilinear filtering, for uncompressed formats and shared exponent.
+4x4 Block: for BC6H and BC7, which compress 4x4 texels together, so one dark texel affects the whole block.
+Texel: only where the texel itself is visible, for uncompressed formats and shared exponent.
 Off: no test, texels inside geometry stay dark.")]
         public LeakDetection leakDetection = LeakDetection.BlockCompression;
 
         [Tooltip(
-@"Enable if your shaders sample lightmaps with bicubic filtering. It reads 4x4 texels instead of 2x2, so charts need 2 texels more on each axis, otherwise light from the ones next to them leaks in. The space is taken from all charts, the texel density is a bit lower.
+@"The filtering your shaders sample lightmaps with. Doesn't change how they are sampled, shaders have to support bicubic filtering.
 
-Doesn't change how the lightmaps are sampled, shaders have to support it.
-Applies to all lightmap groups. Seams are also fixed for bicubic filtering.")]
-        public bool bicubicSampling = false;
+Bilinear: reads 2x2 texels, the default in Unity.
+Bicubic: reads 4x4 texels, so charts need 2 texels more on each axis, otherwise light from the ones next to them leaks in. The space is taken from all charts, the texel density is a bit lower.
+
+Applies to all lightmap groups. Seams are also fixed for the selected filtering.")]
+        public LightmapFiltering lightmapFiltering = LightmapFiltering.Bilinear;
 
         [Space]
         [Tooltip("Number of samples per light probe")]

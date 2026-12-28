@@ -46,7 +46,7 @@ Individual renderers can override Scale Offset or Split Charts with the `Glim Re
 
 ### Collapse Charts
 
-Every chart normally needs a margin, so bilinear filtering doesn't blend it with the charts next to it. For a chart thinner than a texel the margin takes up more space than the chart itself. With this enabled its UVs are moved to the exact center of the texels, where filtering doesn't read anything around them, and the margin isn't needed. The space is used to make all charts larger. With [Bicubic Sampling](main-settings.html#bicubic-sampling) the texels next to the center are read too, so a margin of 1 texel is kept.
+Every chart normally needs a margin, so bilinear filtering doesn't blend it with the charts next to it. For a chart thinner than a texel the margin takes up more space than the chart itself. With this enabled its UVs are moved to the exact center of the texels, where filtering doesn't read anything around them, and the margin isn't needed. The space is used to make all charts larger. With bicubic [Lightmap Filtering](main-settings.html#lightmap-filtering) the texels next to the center are read too, so a margin of 1 texel is kept.
 
 The lighting is still baked for the whole area of the chart, but it can't change across the collapsed side.
 
