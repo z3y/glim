@@ -37,6 +37,7 @@ const DEVIATION: u32 = 1;
 const FIRST_DEVIATION: u32 = 2;
 const SECOND_DEVIATION: u32 = 3;
 const COPY: u32 = 4;
+const PATCH: u32 = 5;
 // FilterPass
 const FIRST: u32 = 0;
 const SECOND: u32 = 1;
@@ -284,6 +285,7 @@ impl GlimDenoiser {
                     }
                     let push = &mut push;
                     dispatch(app, &self.prepare, push, size, LOAD, BORDER);
+                    dispatch(app, &self.prepare, push, size, PATCH, BORDER);
                     dispatch(app, &self.prepare, push, size, DEVIATION, BORDER);
                     dispatch(app, &self.filter, push, size, FIRST, FIRST_BORDER);
                     dispatch(

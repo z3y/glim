@@ -8,7 +8,7 @@ enum PreparePass : uint
 {
     // copies the samples and surfaces of a region to the scratch buffer
     Load = 0,
-    // noise of the samples, and the usable texels of each patch
+    // noise of the samples
     Deviation = 1,
     // noise that is left after the first filter pass
     FirstDeviation = 2,
@@ -16,6 +16,8 @@ enum PreparePass : uint
     SecondDeviation = 3,
     // writes the average of all samples without filtering
     Copy = 4,
+    // usable texels of each patch
+    Patch = 5,
 };
 
 void LoadSamples(int2 p)
@@ -40,22 +42,20 @@ void LoadSamples(int2 p)
 
 // Noise that is the same in both halves, from the differences to the texels on both sides. An edge or a gradient has none
 // in the direction along it, noise has them in all four.
-float3 SharedVariance(int2 p, uint layer, DenoiseCell cell)
+float3 SharedVariance(int2 p, uint layer, DenoiseCell cell, uint patchMask)
 {
-    static const int2 DIRECTIONS[4] = { int2(1, 0), int2(0, 1), int2(1, 1), int2(1, -1) };
+    // the first 8 texels of the patch are pairs on both sides, other charts have nothing to do with the noise
+    if ((patchMask & 0xFF) != 0xFF)
+    {
+        return 0.0;
+    }
 
     float3 center = cell.a + cell.b;
     float3 smallest = 1e30;
     for (uint i = 0; i < 4; i++)
     {
-        int2 q0 = p + DIRECTIONS[i];
-        int2 q1 = p - DIRECTIONS[i];
-        if (!IsInRegion(q0) || !IsInRegion(q1))
-        {
-            return 0.0;
-        }
-        uint4 packed0 = LoadUInt4(Push.scratch, CellIndex(layer, q0));
-        uint4 packed1 = LoadUInt4(Push.scratch, CellIndex(layer, q1));
+        uint4 packed0 = LoadUInt4(Push.scratch, CellIndex(layer, p + PATCH[i * 2]));
+        uint4 packed1 = LoadUInt4(Push.scratch, CellIndex(layer, p + PATCH[i * 2 + 1]));
         if (packed0.w == DENOISE_INVALID || packed1.w == DENOISE_INVALID)
         {
             return 0.0;
@@ -107,7 +107,7 @@ void EstimateDeviation(int2 p, uint layer, int radius)
             sum += difference * difference * weight;
             if (weight > 0.0)
             {
-                sharedSum += SharedVariance(q, layer, cell) * weight;
+                sharedSum += SharedVariance(q, layer, cell, surface.w >> 20) * weight;
             }
             weightSum += weight;
         }
@@ -189,13 +189,15 @@ void main(uint3 threadID: SV_DispatchThreadID)
         break;
     case PreparePass::Deviation:
         EstimateDeviation(p, DENOISE_LAYER_SAMPLES, 3);
-        FindPatch(p);
         break;
     case PreparePass::FirstDeviation:
         EstimateDeviation(p, DENOISE_LAYER_FIRST, 2);
         break;
     case PreparePass::SecondDeviation:
         EstimateDeviation(p, DENOISE_LAYER_SECOND, 2);
+        break;
+    case PreparePass::Patch:
+        FindPatch(p);
         break;
     case PreparePass::Copy:
         CopySamples(p);

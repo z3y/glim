@@ -52,7 +52,8 @@ The lighting is still baked for the whole area of the chart, but it can't change
 
 It works best with **Split Charts** and many small details. With **Scale Offset** the entire mesh has to be that thin.
 
-> Lightmap compression works in blocks of 4x4 texels, so unrelated collapsed charts in the same block can bleed into each other. The denoiser can also blend them slightly.
+> Lightmap compression works in blocks of 4x4 texels, so unrelated collapsed charts in the same block can bleed into each other.
+> Open Image Denoise blends them too because there is no margin between them. Use the Glim [denoiser](#denoiser) instead, it never mixes different charts.
 
 ## Post Processing
 

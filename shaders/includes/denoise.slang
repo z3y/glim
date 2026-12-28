@@ -135,6 +135,14 @@ struct TexelPlane
         {
             return 0.0;
         }
+        // Different surfaces can be closer together than a texel. The same one only leaves the plane as far as the
+        // normal changes.
+        float3 between = otherPosition - position;
+        float sine = sqrt(saturate(1.0 - cosine * cosine));
+        if (abs(dot(between, normal)) > length(between) * sine + texelSize * 0.25)
+        {
+            return 0.0;
+        }
         return exp((cosine - 1.0) * 10.0);
     }
 

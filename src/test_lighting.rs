@@ -1254,6 +1254,114 @@ mod tests {
         }
     }
 
+    /// Strips that are a single texel wide in the lightmap, without any space between them. Every second one is below
+    /// a plate and nearly dark. All normals are the same.
+    /// Returns the first and last texel of each strip.
+    fn collapsed_strips(
+        hardware_rt: bool,
+        samples: u32,
+        denoiser: Denoiser,
+    ) -> (Baked, Vec<[Vec2; 2]>) {
+        const GAP: f32 = 0.04;
+        const SIZE: usize = 256;
+        const STRIPS: usize = 1500;
+
+        let mut scene = TestScene::new(SIZE, hardware_rt);
+        scene.config.direct_emission_samples = samples;
+        scene.config.preview_settings.denoiser = denoiser;
+        scene.config.preview_settings.dilate = true;
+        scene.config.lightmap_mode = LightmapMode::NonDirectional;
+
+        let mut packer = UVPacker::new(SIZE as u32, SIZE as u32, 10, true, 1.0);
+        packer.collapse_charts = true;
+
+        let mut add_quad = |origin: Vec3, size: Vec2| {
+            let base = scene.positions.len() as u32;
+            let source = vec2(base as f32 * 0.37, 0.0);
+            for uv in [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y] {
+                let p = uv * size;
+                scene.positions.push(origin + vec3(p.x, 0.0, p.y));
+                scene.normals.push(Vec3::Y);
+                scene.uvs.push(source + p);
+            }
+            let indices = [0, 2, 1, 0, 3, 2].map(|index| base + index);
+            scene.indices.extend(indices);
+        };
+        for strip in 0..STRIPS {
+            let height = if strip % 2 == 0 { 0.0 } else { -GAP };
+            let x = (strip / 2 % 50) as f32 * 0.2;
+            let z = (strip / 100) as f32 * 0.6;
+            let length = 0.2 + (strip / 2 * 7 % 11) as f32 * 0.03;
+            add_quad(vec3(x, height, z), vec2(0.02, length));
+        }
+        add_quad(vec3(-3.0, -GAP * 0.5, -3.0), vec2(16.0, 15.0));
+        // soft shadows over all strips
+        for slat in 0..10 {
+            add_quad(vec3(slat as f32, 0.8, 0.0), vec2(0.5, 9.0));
+        }
+        scene.add_material(0, &DIFFUSE);
+
+        scene.lights.push(Light {
+            ty: LightType::Area,
+            position: vec3(5.0, 3.0, 4.5),
+            direction: Vec3::Y,
+            up: Vec3::Z,
+            range: 100.0,
+            area_or_cookie_size: vec2(3.0, 3.0),
+            color: Vec3::ONE,
+            ..Default::default()
+        });
+
+        packer.add_mesh(&scene.positions, &scene.uvs, &scene.indices, 1.0, 0, None);
+        assert!(packer.pack());
+        assert!(packer.has_collapsed_charts(0));
+        let mut output_uvs = vec![Vec2::ZERO; scene.uvs.len()];
+        assert!(packer.get_mesh_uvs(0, false, &mut output_uvs));
+        assert!(packer.get_mesh_uvs(0, true, &mut scene.uvs));
+        scene.output_uvs = output_uvs.clone();
+
+        let mut strips = Vec::with_capacity(STRIPS);
+        for uvs in output_uvs.chunks_exact(4).take(STRIPS) {
+            let start = uvs[0].min(uvs[2]) * SIZE as f32;
+            let end = uvs[0].max(uvs[2]) * SIZE as f32;
+            strips.push([start.floor(), end.floor()]);
+        }
+        (scene.bake("collapsed_strips"), strips)
+    }
+
+    /// Light can't get from one collapsed chart to the ones next to it, even if they are closer together than a texel
+    fn lighting_collapsed_denoiser(hardware_rt: bool) {
+        let (reference, strips) = collapsed_strips(hardware_rt, 8192, Denoiser::Off);
+        let mut errors = [0.0; 2];
+        for (i, denoiser) in [Denoiser::Off, Denoiser::Glim].into_iter().enumerate() {
+            let (baked, _) = collapsed_strips(hardware_rt, 64, denoiser);
+            let mut lit = 0.0;
+            let mut leaked = 0.0;
+            let mut error = 0.0;
+            for (strip, [start, end]) in strips.iter().enumerate() {
+                for y in start.y as usize..=end.y as usize {
+                    for x in start.x as usize..=end.x as usize {
+                        let texel = y * baked.resolution + x;
+                        let value = baked.diffuse[texel][1];
+                        let difference = value - reference.diffuse[texel][1];
+                        if strip % 2 == 0 {
+                            lit += value;
+                            error += difference.powi(2);
+                        } else {
+                            leaked += difference.abs();
+                        }
+                    }
+                }
+            }
+            println!("{denoiser:?}: lit {lit} leaked {leaked} error {error}");
+            assert!(lit > 0.0);
+            assert!(leaked < lit * 0.002, "{denoiser:?}: {leaked} of {lit}");
+            errors[i] = error;
+        }
+        // only a few texels to average in each strip, but it still has to be better
+        assert!(errors[1] < errors[0] * 0.5);
+    }
+
     macro_rules! lighting_tests {
         ($($name:ident,)*) => {
             mod hardware {
@@ -1270,6 +1378,7 @@ mod tests {
         lighting_furnace,
         lighting_unity_rows,
         lighting_collapsed_charts,
+        lighting_collapsed_denoiser,
         lighting_lights,
         lighting_emission,
         lighting_denoiser,
