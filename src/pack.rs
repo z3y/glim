@@ -45,6 +45,8 @@ pub struct Chart {
     row_runs: Vec<(u32, u32)>,
 
     pub chart_uv_min: Vec2,
+    /// Scale from the source uvs to the base ones, see `calculate_aspect`
+    aspect: Vec2,
 
     pub placed_offset: (u32, u32),
     pub final_scale: f32,
@@ -75,6 +77,34 @@ impl Chart {
         }
 
         (world_area.sqrt() / uv_area.sqrt()) as f32
+    }
+
+    /// Scale of each uv axis that makes the average world space length of a texel the same on both, without changing
+    /// the area. The average is over the area in the lightmap, so every texel has the same weight.
+    fn calculate_aspect(&self, positions: &[Vec3]) -> Vec2 {
+        let mut length_u = 0.0f64;
+        let mut length_v = 0.0f64;
+        let mut size = Vec2::ZERO;
+
+        for triangle in self.indices.chunks_exact(3) {
+            let [p0, p1, p2] = [0, 1, 2].map(|i| positions[triangle[i] as usize].as_dvec3());
+            let [uv0, uv1, uv2] = [0, 1, 2].map(|i| self.uvs[triangle[i] as usize]);
+            size = size.max(uv0).max(uv1).max(uv2);
+
+            // Position derivatives multiplied by the uv area, dividing by it would be unstable for thin triangles
+            let (e1, e2) = (p1 - p0, p2 - p0);
+            let (d1, d2) = ((uv1 - uv0).as_dvec2(), (uv2 - uv0).as_dvec2());
+            length_u += (e1 * d2.y - e2 * d1.y).length();
+            length_v += (e2 * d1.x - e1 * d2.x).length();
+        }
+
+        let ratio = (length_u / length_v).sqrt() as f32;
+        // the uvs are only rounding error on an axis without a size
+        let min_size = 1e-5 * (1.0 + self.chart_uv_min.abs());
+        if !ratio.is_normal() || !ratio.recip().is_normal() || size.cmple(min_size).any() {
+            return Vec2::ONE;
+        }
+        Vec2::new(ratio, 1.0 / ratio)
     }
 
     fn calculate_uv_area(&self) -> f64 {
@@ -209,7 +239,7 @@ impl Chart {
 
     /// What is left of a smaller chart is mostly rounding error
     fn has_size(&self, axis: usize) -> bool {
-        self.base_size[axis] > 1e-5 * (1.0 + self.chart_uv_min[axis].abs())
+        self.base_size[axis] > 1e-5 * (1.0 + self.chart_uv_min[axis].abs()) * self.aspect[axis]
     }
 
     /// Stretches the chart to the size of its footprint. The new bitmap has the same size, but charts
@@ -512,6 +542,7 @@ impl UVPacker {
         user_scale_multiplier: f32,
         mesh_id: usize,
         world_scale_exponent: f32,
+        fix_stretch: bool,
     ) -> Chart {
         let mut chart = Chart {
             uvs: uvs.to_vec(),
@@ -532,9 +563,16 @@ impl UVPacker {
             world_scale_multiplier: 1.0,
             user_scale_multiplier: 1.0,
             chart_uv_min: Vec2::ZERO,
+            aspect: Vec2::ONE,
         };
 
         chart.offset_uvs();
+        if fix_stretch {
+            chart.aspect = chart.calculate_aspect(positions);
+            for uv in &mut chart.uvs {
+                *uv *= chart.aspect;
+            }
+        }
 
         chart.user_scale_multiplier = user_scale_multiplier;
         chart.base_uvs = chart.uvs.clone();
@@ -551,7 +589,6 @@ impl UVPacker {
         chart
     }
 
-    // todo 2D world scale for meshes where thats possibe (for example a plane)
     /// `split` overrides the packer-wide `split_charts` setting for this mesh:
     /// `Some(false)` keeps the whole mesh as one chart (required for meshes that must use
     /// scale/offset, e.g. GPU instanced materials), `Some(true)` splits it into UV islands,
@@ -579,6 +616,8 @@ impl UVPacker {
 
         self.mesh_vertex_counts.insert(mesh_id, positions.len());
 
+        let islands = split_into_islands(positions, uvs, indices);
+
         if !split.unwrap_or(self.split_charts) {
             // whole mesh = one chart, vertex map is identity
             let vertex_map: Vec<u32> = (0..positions.len() as u32).collect();
@@ -590,12 +629,12 @@ impl UVPacker {
                 user_scale_multiplier,
                 mesh_id,
                 self.world_scale_exponent,
+                // charts in the same mesh would get closer to each other on one of the axes
+                islands.len() == 1,
             );
             self.charts.push(chart);
             return;
         }
-
-        let islands = split_into_islands(positions, uvs, indices);
 
         // scratch remap table: original vertex -> local vertex of the current island
         let mut remap = vec![u32::MAX; positions.len()];
@@ -630,6 +669,7 @@ impl UVPacker {
                 user_scale_multiplier,
                 mesh_id,
                 self.world_scale_exponent,
+                true,
             );
             self.charts.push(chart);
         }
@@ -802,7 +842,7 @@ impl UVPacker {
         match chart {
             Some(chart) => {
                 let (scale, offset) = chart.texel_transform(bake);
-                let scale = scale * self.texel_size();
+                let scale = scale * chart.aspect * self.texel_size();
                 let offset = offset * self.texel_size() - chart.chart_uv_min * scale;
 
                 (scale, offset)
@@ -1694,6 +1734,7 @@ pub unsafe extern "C" fn uvpacker_destroy(handle: *mut UVPacker) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::{EulerRot, Quat};
 
     /// Weights of the texels around `p` on one axis, the first one is at `floor(p) - filter_radius + 1`
     fn filter_weights(p: f64, bicubic: bool) -> Vec<f64> {
@@ -2040,6 +2081,90 @@ mod tests {
         }
         println!("scale {} collapsed {}", scales[0], scales[1]);
         assert!(scales[1] > scales[0] * 1.2);
+    }
+
+    /// Texels have the same size on both axes, no matter how the uvs are stretched
+    #[test]
+    fn packer_fixes_stretched_uvs() {
+        const SIZE: u32 = 512;
+
+        let mut seed = 7u32;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+
+        let rotation = Quat::from_euler(EulerRot::XYZ, 0.4, 1.1, 2.3);
+        let quad = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+
+        for split in [false, true] {
+            let mut packer = UVPacker::new(SIZE, SIZE, 20, split, 1.0);
+            let mut meshes = Vec::new();
+            for mesh_id in 0..60 {
+                let world_size = Vec2::new(0.5 + 4.0 * random(), 0.5 + 4.0 * random());
+                let uv_size = Vec2::new(0.05 + random(), 0.05 + random());
+                let uv_offset = Vec2::new(random(), random()) * 3.0 - 1.0;
+                let positions = quad.map(|x| rotation * (x * world_size).extend(5.0));
+                let uvs = quad.map(|x| x * uv_size + uv_offset);
+                packer.add_mesh(&positions, &uvs, &[0, 1, 2, 0, 2, 3], 1.0, mesh_id, None);
+                meshes.push((world_size, uvs));
+            }
+            assert!(packer.pack());
+
+            for (mesh_id, (world_size, source)) in meshes.iter().enumerate() {
+                let mut uvs = [Vec2::ZERO; 4];
+                assert!(packer.get_mesh_uvs(mesh_id, true, &mut uvs));
+                let (scale, offset) = packer.get_scale_offset(mesh_id, true);
+                for i in 0..4 {
+                    let error = (source[i] * scale + offset - uvs[i]).abs().max_element();
+                    assert!(error * (SIZE as f32) < 0.02, "wrong scale offset, {error}");
+                }
+
+                // charts grow by less than a texel
+                let texels = (uvs[2] - uvs[0]) * SIZE as f32;
+                let expected = *world_size * packer.get_packing_scale();
+                let error = texels - expected;
+                assert!(error.min_element() > -0.02 && error.max_element() < 1.02, "{error}");
+            }
+        }
+
+        let aspect = |uvs: &[Vec2], positions: &[Vec3], split: bool| {
+            let mut indices = Vec::new();
+            for i in (0..uvs.len() as u32).step_by(4) {
+                indices.extend([0, 1, 2, 0, 2, 3].map(|x| i + x));
+            }
+            let mut packer = UVPacker::new(SIZE, SIZE, 10, split, 1.0);
+            packer.add_mesh(positions, uvs, &indices, 1.0, 0, None);
+            packer.charts()[0].aspect
+        };
+
+        // not stretched, at any angle
+        for i in 0..8 {
+            let uvs = quad.map(|x| Vec2::from_angle(i as f32 * 0.3).rotate(x * Vec2::new(3.0, 0.2)));
+            let positions = quad.map(|x| (x * Vec2::new(3.0, 0.2)).extend(0.0));
+            let aspect = aspect(&uvs, &positions, true);
+            assert!((aspect - 1.0).abs().max_element() < 1e-4, "{aspect}");
+        }
+
+        // two charts only keep their distance if they are packed separately
+        let mut uvs = Vec::new();
+        let mut positions = Vec::new();
+        for i in 0..2 {
+            for x in quad {
+                uvs.push(x + i as f32 * 1.1);
+                positions.push((x * Vec2::new(4.0, 1.0)).extend(i as f32));
+            }
+        }
+        assert_eq!(aspect(&uvs, &positions, false), Vec2::ONE);
+        let split = aspect(&uvs, &positions, true);
+        assert!((split - Vec2::new(2.0, 0.5)).abs().max_element() < 1e-4, "{split}");
+
+        // an axis without a size, or no size in the world
+        let line = quad.map(|x| x * Vec2::X);
+        assert_eq!(aspect(&line, &quad.map(|x| x.extend(0.0)), true), Vec2::ONE);
+        assert_eq!(aspect(&quad, &[Vec3::ZERO; 4], true), Vec2::ONE);
     }
 
     /// A missing pixel lets charts overlap and leak into each other

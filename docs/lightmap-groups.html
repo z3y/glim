@@ -44,6 +44,12 @@ Individual renderers can override Scale Offset or Split Charts with the `Glim Re
 | Packing Iterations | `10` | Number of attempts to find the largest UV scale that still fits in the lightmap. Stops early once it is found. |
 | Collapse Charts | Off | Collapses charts that are up to 1 texel wide or high to a single row, column or texel. See [below](#collapse-charts). |
 
+### Stretched UVs
+
+Charts are scaled separately on each axis, so texels have the same world space size in both directions, even if the UVs are stretched or the object has a non uniform scale. With **Scale Offset** this only works for meshes with a single UV chart, others would lose a part of the margin between their charts. Use **Split Charts** for those.
+
+It can't fix charts that are stretched diagonally, or where only a part is stretched.
+
 ### Collapse Charts
 
 Every chart normally needs a margin, so bilinear filtering doesn't blend it with the charts next to it. For a chart thinner than a texel the margin takes up more space than the chart itself. With this enabled its UVs are moved to the exact center of the texels, where filtering doesn't read anything around them, and the margin isn't needed. The space is used to make all charts larger. With bicubic [Lightmap Filtering](main-settings.html#lightmap-filtering) the texels next to the center are read too, so a margin of 1 texel is kept.
