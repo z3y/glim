@@ -32,6 +32,7 @@ cargo test --release light_probes       # light probe data unit tests, no GPU ne
 ## Describing changes
 
 - Be technical in the changelog, commit messages and when explaining changes. Name the cause of a bug, the algorithm or paper, and what changed in the implementation, not only the visible effect. Read the diff first so the details are correct.
+- Describe geometry and cases in general terms, don't make up specific objects as examples. Write "surfaces closer together than a texel", not "like a shelf and the bottom of a box on it". This applies to replies, comments, docs, the changelog and commit messages.
 - Changelog entries go under `# Unreleased` in `CHANGELOG.md`. Check `git tag` before adding to a version, tagged ones are already released.
 
 ## Architecture
