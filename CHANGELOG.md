@@ -13,6 +13,10 @@
 
 > Don't release before there is a new, improved denoiser. The packing below is mathematically correct, but the current denoiser doesn't work well with it
 
+- Added Bicubic Sampling to the Glim Lightmapper, off by default. For shaders that sample lightmaps with a cubic B-spline, which reads 4x4 texels
+  - The UV packer draws every texel closer than the filter radius to a triangle, 2 instead of 1. The smallest footprint of a chart is `ceil(size) + 3` texels on each axis instead of `ceil(size) + 1`. Collapsed charts keep a margin of 1 texel, the weights next to the center aren't 0 like with bilinear filtering
+  - Dilate fills 2 texels around the charts, and the search area of Leak Detection is 1 texel larger in every direction
+  - Fix Seams solves with the 16 B-spline weights on each side instead of the 4 bilinear ones
 - Added Collapse Charts to the lightmap group, off by default. Charts that are up to 1 texel wide or high at the current packing scale are packed as a single row, column or texel without any margin
   - The collapsed axis is constant in the center of its texel, where the bilinear weights of the texels around it are 0. The other axis is scaled so both ends are in the center of a texel, which means that only baked texels are read. Strips with gaps are not collapsed
   - The lightmap is baked with different UVs, where collapsed charts are stretched over the texel, triangles without an area have no texels to bake. Fix Seams uses the final ones, its bilinear taps would change the charts next to it otherwise

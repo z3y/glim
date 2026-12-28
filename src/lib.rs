@@ -19,7 +19,7 @@ use crate::mesh::GEOMETRIES_VARIANTS;
 use crate::meta::{MetaType, write_unity_texture_meta};
 use crate::raster::{
     Texels, block_average_fill, block_average_fill_copy_len, build_compaction,
-    build_texel_triangles, collapsed_texels, decompact_combined_sh, decompact_diffuse, decompact_directional,
+    build_texel_triangles, decompact_combined_sh, decompact_diffuse, decompact_directional,
     decompact_shadowmask, dilate_shadowmask, dilate_texture, encode_directional, luminance,
     rasterize_texels, render_normals,
 };
@@ -1737,7 +1737,7 @@ fn bake_shadowmasks(
             &group,
         );
 
-        let collapsed = collapsed_texels(&texels, &app.gpu_mesh.merged_mesh, group);
+        let collapsed = margin_free_texels(&app.config, &texels, &app.gpu_mesh.merged_mesh, group);
         dilate_shadowmask(buffer, &buffer_coverage, &collapsed, resolution, 8);
 
         let path = app
@@ -1761,6 +1761,20 @@ fn bake_shadowmasks(
     drop(readback_buffer);
 }
 
+/// Texels that can't be used to fill empty ones, see `collapsed_texels`. With bicubic filtering collapsed charts have a
+/// margin like all others.
+fn margin_free_texels(
+    config: &GlimConfig,
+    texels: &Texels,
+    mesh: &Mesh,
+    group: &LightmapGroup,
+) -> Vec<bool> {
+    if config.bicubic {
+        return Vec::new();
+    }
+    raster::collapsed_texels(texels, mesh, group)
+}
+
 fn zero_buffer(vk: &VulkanContext, buffer: &Buffer) {
     let cmd = vk.begin_single_use_cmd();
 
@@ -1781,6 +1795,7 @@ fn init_samples(app: &Glim, visibility_count: usize) {
         pub compacted_count: u32,
         pub leak_detection: LeakDetection,
         pub start: u32,
+        pub bicubic: u32,
     }
 
     let shader_bindings = ShaderBindings {
@@ -1811,6 +1826,7 @@ fn init_samples(app: &Glim, visibility_count: usize) {
         compacted_count: visibility_count as u32,
         leak_detection: app.config.leak_detection,
         start: 0,
+        bicubic: app.config.bicubic as u32,
     };
 
     // Texels next to geometry trace a few hundred rays, a single dispatch for all of them could take long enough for
@@ -2957,10 +2973,11 @@ fn render_lightmaps(app: &mut Glim) {
         let elapsed = start.elapsed().as_secs_f32();
         app.benchmarks.push(("Diffuse Decompact", elapsed));
 
-        let collapsed = collapsed_texels(&texels, &app.gpu_mesh.merged_mesh, group);
+        let collapsed = margin_free_texels(&app.config, &texels, &app.gpu_mesh.merged_mesh, group);
 
         const DILATE_DENOISE: usize = 1;
-        const DILATE_FINAL: usize = 1;
+        // the texels around a chart that filtering reads
+        let dilate_final = if app.config.bicubic { 2 } else { 1 };
         const BLOCK_FILL: bool = true;
 
         if settings.denoiser == Denoiser::Oidn {
@@ -2984,7 +3001,7 @@ fn render_lightmaps(app: &mut Glim) {
 
         let start = Instant::now();
         if settings.dilate {
-            dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, DILATE_FINAL);
+            dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, dilate_final);
         }
         let elapsed = start.elapsed().as_secs_f32();
         app.benchmarks.push(("Diffuse Dilate", elapsed));
@@ -2998,6 +3015,7 @@ fn render_lightmaps(app: &mut Glim) {
                 resolution as u32,
                 &app.seams,
                 app.config.seams_debug,
+                app.config.bicubic,
                 group_index as u32,
                 channels,
             );
@@ -3076,8 +3094,8 @@ fn render_lightmaps(app: &mut Glim) {
             render_normals(&mut buffer_copy, &texels, &app.gpu_mesh.merged_mesh, &group);
 
             if settings.dilate {
-                dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, DILATE_FINAL);
-                dilate_texture(&mut buffer_copy, &mut mask, &collapsed, resolution, DILATE_FINAL);
+                dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, dilate_final);
+                dilate_texture(&mut buffer_copy, &mut mask, &collapsed, resolution, dilate_final);
             }
 
             if export_debug_textures {
@@ -3106,6 +3124,7 @@ fn render_lightmaps(app: &mut Glim) {
                     resolution as u32,
                     &app.seams,
                     app.config.seams_debug,
+                    app.config.bicubic,
                     group_index as u32,
                     channels,
                 );
@@ -3156,7 +3175,7 @@ fn render_lightmaps(app: &mut Glim) {
             }
 
             if settings.dilate {
-                dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, DILATE_FINAL);
+                dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, dilate_final);
             }
 
             if settings.fix_seams {
@@ -3167,6 +3186,7 @@ fn render_lightmaps(app: &mut Glim) {
                     resolution as u32,
                     &app.seams,
                     app.config.seams_debug,
+                    app.config.bicubic,
                     group_index as u32,
                     channels,
                 );

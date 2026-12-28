@@ -60,6 +60,8 @@ pub struct GlimConfig {
     pub coverage_min_threshold: f32,
     pub antialiasing: bool,
     pub leak_detection: LeakDetection,
+    /// The lightmaps are sampled with bicubic instead of bilinear filtering
+    pub bicubic: bool,
 }
 
 /// How far a texel inside geometry can move to the closest visible surface
@@ -67,7 +69,7 @@ pub struct GlimConfig {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LeakDetection {
     Off = 0,
-    /// 4 texels in every direction, enough for the 4x4 blocks of BC6H and BC7 after filtering
+    /// 4 texels in every direction, enough for the 4x4 blocks of BC6H and BC7 after filtering. One more with bicubic.
     BlockCompression = 1,
     /// only what is visible in the texel itself after filtering, for uncompressed formats
     Bilinear = 2,

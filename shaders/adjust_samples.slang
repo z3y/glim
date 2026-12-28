@@ -13,6 +13,7 @@ struct PushConstants
     uint compactedCount;
     LeakDetection leakDetection;
     uint start;
+    uint bicubic; // the lightmap is sampled with bicubic instead of bilinear filtering
 }
 
 // must match bindings.rs
@@ -349,13 +350,15 @@ struct SearchDirection
     float distance;
 
     // The search area has everything that can still be visible through the filtering or compression of this texel.
-    // Bilinear filtering reads it until half a texel away, and the other end of a 4x4 block is up to 3 texels further.
+    // Bilinear filtering reads it until half a texel away and bicubic filtering one more, and the other end of a 4x4
+    // block is up to 3 texels further.
     // It isn't aligned to the blocks, so the edge of the moved texels follows the shape of the object.
     // The last 4 directions go to its corners. If a convex object doesn't cover all of the area, at least one of the
     // corners is outside of it, so these always find a way out.
     static SearchDirection Get(uint index, float2 texel, LeakDetection mode)
     {
         float border = mode == LeakDetection::BlockCompression ? 3.5 : 0.5;
+        border += Push.bicubic != 0 ? 1.0 : 0.0;
         float2 texelMin = floor(texel);
         float2 toMin = texelMin - border - texel;
         float2 toMax = texelMin + 1.0 + border - texel;

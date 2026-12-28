@@ -30,6 +30,8 @@ pub struct Chart {
     collapsed: BVec2,
     /// Stretched so both ends of each axis are in the center of a texel
     grown: bool,
+    /// Distance in texels where the filtering weights reach 0, 1 for bilinear and 2 for bicubic
+    filter_radius: u32,
 
     pub indices: Vec<u32>,
     pub mesh_id: usize,
@@ -129,7 +131,8 @@ impl Chart {
     }
 
     /// Scales the chart and draws its bitmap, the memory is reused between iterations
-    fn rasterize(&mut self, scale: f32, collapse: bool) {
+    fn rasterize(&mut self, scale: f32, collapse: bool, filter_radius: u32) {
+        self.filter_radius = filter_radius;
         self.grown = false;
         self.scale_uvs_from_base(scale);
 
@@ -143,7 +146,7 @@ impl Chart {
         if !self.collapsed.any() {
             let (width, height) = self.footprint();
             self.bitmap
-                .rasterize(&self.uvs, &self.indices, width, height);
+                .rasterize(&self.uvs, &self.indices, width, height, filter_radius);
         }
 
         self.row_runs.clear();
@@ -157,20 +160,32 @@ impl Chart {
         self.base_size * self.final_scale
     }
 
-    /// Texels that bilinear filtering reads on each axis if the chart is placed at `margin`
+    /// Texels that are read in addition to the size of a chart if both of its ends are in the center of a texel
+    fn filter_texels(&self) -> u32 {
+        self.filter_radius * 2 - 1
+    }
+
+    /// Texels that filtering reads on each axis if the chart is placed at `margin`
     fn footprint(&self) -> (u32, u32) {
-        let texels = (self.size() - FOOTPRINT_EPS).ceil().max(Vec2::ZERO) + 1.0;
+        let texels = (self.size() - FOOTPRINT_EPS).ceil().max(Vec2::ZERO);
+        let texels = texels + self.filter_texels() as f32;
         (texels.x as u32, texels.y as u32)
     }
 
     /// Distance of the chart from the edge of its bitmap in texels.
     ///
     /// Filtering reads the fewest texels if both ends are between the centers of the first and the last
-    /// one. The chart is in the middle of the space that is left, so it covers a part of both.
+    /// one, or of the ones next to them with bicubic filtering. The chart is in the middle of the space
+    /// that is left, so it covers a part of both.
     fn margin(&self) -> Vec2 {
         let (width, height) = self.footprint();
         let texels = Vec2::new(width as f32, height as f32);
-        ((texels - self.size()) * 0.5).max(Vec2::splat(0.5))
+        ((texels - self.size()) * 0.5).max(Vec2::splat(self.end_margin()))
+    }
+
+    /// Smallest margin, the end of the chart is in the center of a texel
+    fn end_margin(&self) -> f32 {
+        self.filter_radius as f32 - 0.5
     }
 
     /// Scale and offset from the base uvs to pixels of the bitmap, without collapsing
@@ -184,9 +199,9 @@ impl Chart {
         let (width, height) = self.footprint();
         let texels = [width, height];
         for axis in 0..2 {
-            if self.has_size(axis) && texels[axis] > 1 {
-                scale[axis] = (texels[axis] - 1) as f32 / self.base_size[axis];
-                offset[axis] = 0.5;
+            if self.has_size(axis) && texels[axis] > self.filter_texels() {
+                scale[axis] = (texels[axis] - self.filter_texels()) as f32 / self.base_size[axis];
+                offset[axis] = self.end_margin();
             }
         }
         (scale, offset)
@@ -206,11 +221,22 @@ impl Chart {
             *uv = base * scale + offset;
         }
         let (width, height) = self.footprint();
-        self.bitmap
-            .rasterize(&self.uvs, &self.indices, width, height);
+        self.bitmap.rasterize(
+            &self.uvs,
+            &self.indices,
+            width,
+            height,
+            self.filter_radius,
+        );
     }
 
-    /// Draws a single pixel, row or column without any margin.
+    /// Texels around a collapsed chart that are still read. In the center of a texel bilinear filtering
+    /// only reads that one, bicubic filtering also the ones next to it.
+    fn collapsed_margin(&self) -> u32 {
+        self.filter_radius - 1
+    }
+
+    /// Draws a single pixel, row or column with `collapsed_margin`.
     /// Returns false if there are gaps. Nothing is baked there, so the chart needs its margin.
     fn rasterize_collapsed(&mut self) -> bool {
         let mut length = 1;
@@ -220,12 +246,13 @@ impl Chart {
             length = self.size()[axis].ceil() as u32 + 1;
         }
 
-        // always drawn as a row first
-        self.bitmap.resize(length, 1);
+        let margin = self.collapsed_margin() * 2;
         if self.collapsed.all() {
-            self.bitmap.fill_row(0, 1, 0);
+            self.bitmap.fill(1 + margin, 1 + margin);
             return true;
         }
+        // only to check for gaps
+        self.bitmap.resize(length, 1);
 
         let scale = (length - 1) as f32 / self.base_size[axis];
         for triangle in self.indices.chunks_exact(3) {
@@ -248,10 +275,9 @@ impl Chart {
         }
 
         if axis == 1 {
-            self.bitmap.resize(1, length);
-            for y in 0..length {
-                self.bitmap.fill_row(0, 1, y);
-            }
+            self.bitmap.fill(1 + margin, length + margin);
+        } else {
+            self.bitmap.fill(length + margin, 1 + margin);
         }
         true
     }
@@ -308,7 +334,7 @@ impl Chart {
         }
 
         for axis in 0..2 {
-            let texel = offset[axis];
+            let texel = offset[axis] + self.collapsed_margin() as f32;
             let size = self.base_size[axis];
 
             if !self.collapsed.test(axis) {
@@ -445,6 +471,8 @@ pub struct UVPacker {
     split_charts: bool,
     /// Charts that are smaller than a texel on an axis only use a single one, without any margin
     pub collapse_charts: bool,
+    /// Leaves enough space between the charts for bicubic instead of bilinear filtering
+    pub bicubic: bool,
     world_scale_exponent: f32,
     coverage: f32,
     packing_scale: f32,
@@ -471,6 +499,7 @@ impl UVPacker {
             iterations: iterations.max(MIN_ITERATIONS),
             split_charts,
             collapse_charts: false,
+            bicubic: false,
             world_scale_exponent,
         }
     }
@@ -490,6 +519,7 @@ impl UVPacker {
             base_size: Vec2::ZERO,
             collapsed: BVec2::FALSE,
             grown: false,
+            filter_radius: 1,
             indices,
             mesh_id,
             vertex_map,
@@ -682,9 +712,10 @@ impl UVPacker {
 
         // the last scale that was tried isn't always the best one
         let collapse = self.collapse_charts;
+        let filter_radius = self.filter_radius();
         self.charts
             .par_iter_mut()
-            .for_each(|chart| chart.rasterize(best_scale, collapse));
+            .for_each(|chart| chart.rasterize(best_scale, collapse, filter_radius));
 
         for (chart, &placement) in self.charts.iter_mut().zip(placements.iter()) {
             chart.placed_offset = placement;
@@ -735,6 +766,10 @@ impl UVPacker {
             }
             atlas.paint(&chart.bitmap, x, y);
         }
+    }
+
+    fn filter_radius(&self) -> u32 {
+        if self.bicubic { 2 } else { 1 }
     }
 
     fn texel_size(&self) -> Vec2 {
@@ -839,9 +874,10 @@ impl UVPacker {
         let retries = if self.charts.len() <= 1000 { 5 } else { 0 };
 
         let collapse = self.collapse_charts;
+        let filter_radius = self.filter_radius();
         self.charts
             .par_iter_mut()
-            .for_each(|chart| chart.rasterize(scale, collapse));
+            .for_each(|chart| chart.rasterize(scale, collapse, filter_radius));
 
         let mut covered = 0;
         for chart in &self.charts {
@@ -1248,14 +1284,29 @@ impl Bitmap {
         self.pixels.resize(self.row_stride * height as usize, 0);
     }
 
-    fn rasterize(&mut self, uvs: &[Vec2], indices: &[u32], width: u32, height: u32) {
+    /// Resizes it and sets all pixels
+    fn fill(&mut self, width: u32, height: u32) {
+        self.resize(width, height);
+        for y in 0..height {
+            self.fill_row(0, width, y);
+        }
+    }
+
+    fn rasterize(
+        &mut self,
+        uvs: &[Vec2],
+        indices: &[u32],
+        width: u32,
+        height: u32,
+        filter_radius: u32,
+    ) {
         self.resize(width, height);
 
         for chunk in indices.chunks_exact(3) {
             let a = uvs[chunk[0] as usize];
             let b = uvs[chunk[1] as usize];
             let c = uvs[chunk[2] as usize];
-            rasterize_triangle_bilinear(a, b, c, self);
+            rasterize_triangle(a, b, c, filter_radius, self);
         }
     }
 
@@ -1359,33 +1410,38 @@ impl Bitmap {
     }
 }
 
+/// Sets all pixels that filtering reads anywhere on the triangle
 #[inline(always)]
-fn rasterize_triangle_bilinear(a: Vec2, b: Vec2, c: Vec2, bm: &mut Bitmap) {
+fn rasterize_triangle(a: Vec2, b: Vec2, c: Vec2, filter_radius: u32, bm: &mut Bitmap) {
+    let filter_radius = filter_radius as f32;
+    let border = filter_radius - 0.5;
     let min_x = a.x.min(b.x).min(c.x);
     let max_x = a.x.max(b.x).max(c.x);
     let min_y = a.y.min(b.y).min(c.y);
     let max_y = a.y.max(b.y).max(c.y);
 
-    let tri_min_x = ((min_x - 0.5).floor() as i32).max(0) as u32;
-    let tri_max_x = ((max_x + 0.5).ceil() as i32).min(bm.width as i32).max(0) as u32;
-    let tri_min_y = ((min_y - 0.5).floor() as i32).max(0) as u32;
-    let tri_max_y = ((max_y + 0.5).ceil() as i32).min(bm.height as i32).max(0) as u32;
+    let tri_min_x = ((min_x - border).floor() as i32).max(0) as u32;
+    let tri_max_x = ((max_x + border).ceil() as i32).min(bm.width as i32).max(0) as u32;
+    let tri_min_y = ((min_y - border).floor() as i32).max(0) as u32;
+    let tri_max_y = ((max_y + border).ceil() as i32).min(bm.height as i32).max(0) as u32;
 
     let extent = (max_x - min_x).max(max_y - min_y).max(1.0);
     // More than the rounding error of the UVs, but a lot less than a visible filtering weight at 8k
     let eps = 1e-6 * extent;
 
-    // A pixel is covered if the 2x2 texel square around it (center +-1) overlaps the triangle.
+    // A pixel is covered if the square around its center with the filter radius overlaps the triangle, that's 2x2 texels
+    // for bilinear and 4x4 for bicubic filtering.
     // Each axis limits the centers in a row to an interval, so whole rows can be filled at once.
     // Doubles, because floats lose pixels at the edges of large charts.
     let (a, b, c, eps) = (a.as_dvec2(), b.as_dvec2(), c.as_dvec2(), eps as f64);
+    let filter_radius = filter_radius as f64;
     let mut axes = [(DVec2::ZERO, 0.0, 0.0); 4];
     for (i, axis) in [DVec2::X, (b - a).perp(), (c - b).perp(), (a - c).perp()]
         .into_iter()
         .enumerate()
     {
         let (pa, pb, pc) = (a.dot(axis), b.dot(axis), c.dot(axis));
-        let radius = axis.x.abs() + axis.y.abs() - eps;
+        let radius = (axis.x.abs() + axis.y.abs()) * filter_radius - eps;
         let min = pa.min(pb).min(pc) - radius;
         let max = pa.max(pb).max(pc) + radius;
         axes[i] = (axis, min, max);
@@ -1393,7 +1449,9 @@ fn rasterize_triangle_bilinear(a: Vec2, b: Vec2, c: Vec2, bm: &mut Bitmap) {
 
     for py in tri_min_y..tri_max_y {
         let center_y = py as f64 + 0.5;
-        if center_y <= min_y as f64 - 1.0 + eps || center_y >= max_y as f64 + 1.0 - eps {
+        if center_y <= min_y as f64 - filter_radius + eps
+            || center_y >= max_y as f64 + filter_radius - eps
+        {
             continue;
         }
 
@@ -1430,6 +1488,7 @@ pub unsafe extern "C" fn uvpacker_create(
     iterations: u32,
     split_charts: bool,
     collapse_charts: bool,
+    bicubic: bool,
     world_scale_exponent: f32,
 ) -> *mut UVPacker {
     let mut packer = UVPacker::new(
@@ -1440,6 +1499,7 @@ pub unsafe extern "C" fn uvpacker_create(
         world_scale_exponent,
     );
     packer.collapse_charts = collapse_charts;
+    packer.bicubic = bicubic;
     Box::into_raw(Box::new(packer))
 }
 
@@ -1635,8 +1695,22 @@ pub unsafe extern "C" fn uvpacker_destroy(handle: *mut UVPacker) {
 mod tests {
     use super::*;
 
-    /// Finds the texels bilinear filtering reads for each chart from the packed UVs,
-    /// no texel can be used by two charts
+    /// Weights of the texels around `p` on one axis, the first one is at `floor(p) - filter_radius + 1`
+    fn filter_weights(p: f64, bicubic: bool) -> Vec<f64> {
+        let f = p - p.floor();
+        if !bicubic {
+            return vec![1.0 - f, f];
+        }
+        // cubic B-spline
+        (0..4)
+            .map(|i| match (i as f64 - 1.0 - f).abs() {
+                d if d < 1.0 => (4.0 - 6.0 * d * d + 3.0 * d * d * d) / 6.0,
+                d => (2.0 - d).max(0.0).powi(3) / 6.0,
+            })
+            .collect()
+    }
+
+    /// Finds the texels filtering reads for each chart from the packed UVs, no texel can be used by two charts
     #[test]
     fn packer_charts_never_share_texels() {
         const SIZE: i32 = 256;
@@ -1649,20 +1723,31 @@ mod tests {
             (seed >> 8) as f32 / (1 << 24) as f32
         };
 
-        for (charts_count, collapse) in [
-            (1, false),
-            (2, false),
-            (7, false),
-            (40, false),
-            (300, false),
-            (1500, false),
-            (2, true),
-            (40, true),
-            (300, true),
-            (1500, true),
+        for (charts_count, collapse, bicubic) in [
+            (1, false, false),
+            (2, false, false),
+            (7, false, false),
+            (40, false, false),
+            (300, false, false),
+            (1500, false, false),
+            (2, true, false),
+            (40, true, false),
+            (300, true, false),
+            (1500, true, false),
+            (1, false, true),
+            (2, false, true),
+            (7, false, true),
+            (40, false, true),
+            (300, false, true),
+            (1500, false, true),
+            (2, true, true),
+            (40, true, true),
+            (300, true, true),
+            (1500, true, true),
         ] {
             let mut packer = UVPacker::new(SIZE as u32, SIZE as u32, 10, false, 0.0);
             packer.collapse_charts = collapse;
+            packer.bicubic = bicubic;
             for mesh_id in 0..charts_count {
                 // triangle fans, so there are concave charts with space for others inside
                 let mut size = Vec2::new(0.1 + random(), 0.1 + random() * random() * 3.0);
@@ -1710,15 +1795,18 @@ mod tests {
                             let (u, v) = (i as f64 / STEPS as f64, j as f64 / STEPS as f64);
                             let p = a + (b - a) * u + (c - a) * v - 0.5;
 
-                            for offset in [DVec2::ZERO, DVec2::X, DVec2::Y, DVec2::ONE] {
-                                let texel = p.floor() + offset;
-                                let weight = 1.0 - (p - texel).abs();
-                                // not read, or only by rounding error
-                                if weight.x * weight.y < 0.001 {
+                            let weights_x = filter_weights(p.x, bicubic);
+                            let weights_y = filter_weights(p.y, bicubic);
+                            // not read, or only by rounding error
+                            let threshold = if bicubic { 1e-6 } else { 0.001 };
+                            let first = p.floor() - (packer.filter_radius() - 1) as f64;
+                            for k in 0..weights_x.len() * weights_y.len() {
+                                let (kx, ky) = (k % weights_x.len(), k / weights_x.len());
+                                if weights_x[kx] * weights_y[ky] < threshold {
                                     continue;
                                 }
-                                let x = (texel.x as i32).clamp(0, SIZE - 1);
-                                let y = (texel.y as i32).clamp(0, SIZE - 1);
+                                let x = (first.x as i32 + kx as i32).clamp(0, SIZE - 1);
+                                let y = (first.y as i32 + ky as i32).clamp(0, SIZE - 1);
                                 let owner = &mut owners[(y * SIZE + x) as usize];
                                 if *owner == usize::MAX {
                                     *owner = chart.mesh_id;
@@ -1779,30 +1867,33 @@ mod tests {
         packer.add_mesh(&[Vec3::ZERO; 4], &quad, &[0, 1, 2, 0, 2, 3], 1.0, 0, None);
         let chart = &mut packer.charts[0];
 
-        for i in 1..1000 {
-            let size = i as f32 * 0.013;
-            chart.rasterize(size, false);
+        for i in 2..2000 {
+            let size = (i / 2) as f32 * 0.013;
+            let radius = 1 + i % 2;
+            chart.rasterize(size, false, radius);
 
             let tolerance = FOOTPRINT_EPS * 0.5;
             let mut fewest = i32::MAX;
             for step in 0..200 {
                 let start = step as f32 / 200.0;
-                let first = (start - 0.5 + tolerance).floor() as i32;
-                let last = (start + size - 0.5 - tolerance).ceil() as i32;
+                let border = radius as i32 - 1;
+                let first = (start - 0.5 + tolerance).floor() as i32 - border;
+                let last = (start + size - 0.5 - tolerance).ceil() as i32 + border;
                 fewest = fewest.min(last - first + 1);
             }
 
             let bitmap = &chart.bitmap;
             assert_eq!(bitmap.width as i32, fewest, "size {size}");
             assert_eq!(bitmap.count_pixels(), (fewest * fewest) as u64);
-            assert!(chart.margin().x >= 0.5 && chart.margin().x < 1.0);
+            let end = radius as f32 - 0.5;
+            assert!(chart.margin().x >= end && chart.margin().x < end + 0.5);
 
             // both ends in the center of a texel, without reading more of them
             chart.grow();
             assert_eq!(chart.bitmap.width as i32, fewest);
             assert_eq!(chart.bitmap.count_pixels(), (fewest * fewest) as u64);
-            assert_eq!(chart.uvs[0], Vec2::splat(0.5));
-            let end = chart.uvs[2] - (fewest as f32 - 0.5);
+            assert_eq!(chart.uvs[0], Vec2::splat(end));
+            let end = chart.uvs[2] - (fewest as f32 - end);
             assert!(end.abs().max_element() < 1e-4, "ends at {}", chart.uvs[2]);
         }
     }
@@ -1868,7 +1959,12 @@ mod tests {
     #[test]
     #[ignore]
     fn bench_packer() {
-        for (name, quads) in [("quads", true), ("fans", false)] {
+        for (name, quads, bicubic) in [
+            ("quads", true, false),
+            ("quads bicubic", true, true),
+            ("fans", false, false),
+            ("fans bicubic", false, true),
+        ] {
             for (charts_count, size) in [(20, 256), (200, 512), (1500, 512), (1500, 2048), (8000, 1024)] {
                 let mut seed = 7u32;
                 let mut random = || {
@@ -1878,6 +1974,7 @@ mod tests {
                     (seed >> 8) as f32 / (1 << 24) as f32
                 };
                 let mut packer = UVPacker::new(size, size, 20, false, 0.0);
+                packer.bicubic = bicubic;
                 for mesh_id in 0..charts_count {
                     let size = Vec2::new(0.1 + random(), 0.1 + random() * random() * 3.0);
                     let mut uvs = vec![Vec2::ZERO, Vec2::X * size, size, Vec2::Y * size];
@@ -1971,8 +2068,9 @@ mod tests {
                 }
             }
 
+            let filter_radius = 1 + i % 2;
             let mut bitmap = Bitmap::new(SIZE, SIZE);
-            rasterize_triangle_bilinear(v[0], v[1], v[2], &mut bitmap);
+            rasterize_triangle(v[0], v[1], v[2], filter_radius, &mut bitmap);
 
             let [a, b, c] = v.map(|p| p.as_dvec2());
             let axes = [
@@ -1992,7 +2090,7 @@ mod tests {
                     for axis in axes {
                         let (pa, pb, pc) = (a.dot(axis), b.dot(axis), c.dot(axis));
                         let p = center.dot(axis);
-                        let radius = axis.x.abs() + axis.y.abs();
+                        let radius = (axis.x.abs() + axis.y.abs()) * filter_radius as f64;
                         overlap = overlap.min(p + radius - pa.min(pb).min(pc));
                         overlap = overlap.min(pa.max(pb).max(pc) - p + radius);
                     }

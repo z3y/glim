@@ -55,6 +55,7 @@ namespace Glim
             public readonly float coverage_min_threshold;
             [MarshalAs(UnmanagedType.I1)] public readonly bool antialiasing;
             public readonly LeakDetection leak_detection;
+            [MarshalAs(UnmanagedType.I1)] public readonly bool bicubic;
 
             public GlimConfig(CoordinateSystem coordinate_system,
                                uint direct_light_samples,
@@ -81,7 +82,8 @@ namespace Glim
                                uint coverage_max_samples,
                                float coverage_min_threshold,
                                bool antialiasing,
-                               LeakDetection leak_detection
+                               LeakDetection leak_detection,
+                               bool bicubic
                                )
             {
                 this.coordinate_system = coordinate_system;
@@ -119,6 +121,7 @@ namespace Glim
                 this.coverage_min_threshold = coverage_min_threshold;
                 this.antialiasing = antialiasing;
                 this.leak_detection = leak_detection;
+                this.bicubic = bicubic;
 
                 this.light_falloff = GetLightFalloff(falloff);
             }

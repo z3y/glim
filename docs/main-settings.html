@@ -80,8 +80,21 @@ Setting a sample count to `0` skips that stage. For example, Direct Emission Sam
 | Coverage Max Samples | `4` | Maximum number of triangles sampled in a lightmap texel. They are sorted by coverage and any beyond this number are discarded. The samples of the texel are split between them by coverage, so a higher number uses slightly more memory, but doesn't trace more rays. |
 | Anti Aliasing | On | Jitters the starting position of each sample inside the part of the texel that the triangle covers. |
 | Leak Detection | Block Compression | Moves texels that are inside geometry to the closest visible surface, so they don't darken the texels next to them. **Block Compression** covers the 4x4 blocks of BC6H and BC7, **Bilinear** only covers bilinear filtering, for uncompressed formats and RGB9e5 32 bit Shared Exponent Float. With **Off** nothing is moved, and texels inside geometry stay dark. |
+| Bicubic Sampling | Off | Enable if your shaders sample lightmaps with bicubic filtering. See below. |
 
 ![Leak Detection off (left) and on (right)](images/leak-detection.png)
+
+### Bicubic Sampling
+
+Bicubic filtering reads 4x4 texels instead of 2x2. With the space bilinear filtering needs, light from the charts next to each other in the lightmap would leak in. This applies to all lightmap groups:
+
+- The UV packer leaves exactly the texels that are read, 2 more on each axis of a chart. All charts get slightly smaller, the most in lightmaps with many small ones.
+- Seams are fixed for bicubic filtering, and **Leak Detection** covers one more texel in every direction.
+
+It doesn't change how lightmaps are sampled, your shaders have to support it. Keep it off with bilinear filtering, the space would be wasted.
+
+> With **Scale Offset** the charts of a single mesh keep the margin from its lightmap UVs. With **None** nothing is packed, so the UVs need enough space already.
+> The space around the charts is filled by **Dilate** in the lightmap group, keep it enabled.
 
 ## Light Probes
 

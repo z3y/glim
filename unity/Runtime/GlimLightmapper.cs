@@ -144,6 +144,13 @@ Bilinear: only covers bilinear filtering, for uncompressed formats and shared ex
 Off: no test, texels inside geometry stay dark.")]
         public LeakDetection leakDetection = LeakDetection.BlockCompression;
 
+        [Tooltip(
+@"Enable if your shaders sample lightmaps with bicubic filtering. It reads 4x4 texels instead of 2x2, so charts need 2 texels more on each axis, otherwise light from the ones next to them leaks in. The space is taken from all charts, the texel density is a bit lower.
+
+Doesn't change how the lightmaps are sampled, shaders have to support it.
+Applies to all lightmap groups. Seams are also fixed for bicubic filtering.")]
+        public bool bicubicSampling = false;
+
         [Space]
         [Tooltip("Number of samples per light probe")]
         public uint lightProbeSamples = 4096;

@@ -18,7 +18,7 @@ namespace Glim
         const string DLL = "glim";
 
         [DllImport(DLL)]
-        public static extern IntPtr uvpacker_create(uint width, uint height, uint iterations, [MarshalAs(UnmanagedType.I1)] bool splitCharts, [MarshalAs(UnmanagedType.I1)] bool collapseCharts, float world_scale_exponent);
+        public static extern IntPtr uvpacker_create(uint width, uint height, uint iterations, [MarshalAs(UnmanagedType.I1)] bool splitCharts, [MarshalAs(UnmanagedType.I1)] bool collapseCharts, [MarshalAs(UnmanagedType.I1)] bool bicubic, float world_scale_exponent);
 
         [DllImport(DLL)]
         public static extern void uvpacker_destroy(IntPtr handle);

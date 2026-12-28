@@ -66,7 +66,7 @@ Individual renderers can override ScaleOffset/SplitCharts with Glim Renderer Set
         [Tooltip("Number of attempts to find the largest UV scale that still fits, stops early once it is found")]
         [Range(10, 30)] public uint packingIterations = 10;
         [Tooltip(
-@"Collapses charts that are up to 1 texel wide or high to a single row, column or texel. They are sampled exactly in the center where bilinear filtering can't read the texels around them, so they don't need any margin and leave more space for the other charts.
+@"Collapses charts that are up to 1 texel wide or high to a single row, column or texel. They are sampled exactly in the center where bilinear filtering can't read the texels around them, so they don't need any margin and leave more space for the other charts. With Bicubic Sampling enabled on the Glim Lightmapper they need a margin of 1 texel.
 
 Lightmap compression works in blocks of 4x4 texels, colors of collapsed charts next to each other can bleed when it's enabled.
 ")]

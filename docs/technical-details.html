@@ -83,6 +83,8 @@ Texels inside geometry are never visible directly, but they are still blended in
 - **Block Compression**: BC6H and BC7 store a few colors for each 4x4 block, so one dark texel affects all of them. The search reaches 4 texels in every direction, which always covers the whole block and bilinear filtering around it.
 - **Bilinear**: only what is visible in the texel itself after bilinear filtering.
 
+With [Bicubic Sampling](main-settings.html#bicubic-sampling) both reach one texel further.
+
 This is an alternative to the texel validity Unity uses with fewer downsides. It is always going to be able to find a surface to move the sample to, unlike dilation after the bake, if there are no valid neighbours close by to fill the invalid samples with.
 It is also sligtly more intuitive and prevents unexpected artifacts from backfaces that are also far away, for example https://discussions.unity.com/t/strange-marks-on-lightmaps/862940
 
@@ -113,7 +115,7 @@ See [Light Probe Deringing](main-settings.html#light-probes).
 
 ## Seam Stitching
 
-Seams are stitched with a least squares solver. Points are sampled along both sides of every seam edge, and the solver adjusts texels so bilinear filtering gives the same value on both sides.
+Seams are stitched with a least squares solver. Points are sampled along both sides of every seam edge, and the solver adjusts texels so bilinear filtering gives the same value on both sides, or bicubic filtering with [Bicubic Sampling](main-settings.html#bicubic-sampling).
 Constraints fade out when the contrast across a seam is between 50% and 80%, and are dropped above that, so seams that should be sharp, like a shadow edge, aren't blurred.
 It is not always possible to fix all seams, depending on the resolution, it is only best effort and tries to minimize them.
 

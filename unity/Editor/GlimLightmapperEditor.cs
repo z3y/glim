@@ -106,7 +106,8 @@ namespace Glim
                     lightmapper.coverageMaxSamples,
                     lightmapper.coverageMinThreshold,
                     lightmapper.antiAliasing,
-                    lightmapper.leakDetection
+                    lightmapper.leakDetection,
+                    lightmapper.bicubicSampling
                 );
                 Bake.Start(lightmapper, config);
             };
@@ -158,7 +159,8 @@ namespace Glim
                     lightmapper.coverageMaxSamples,
                     lightmapper.coverageMinThreshold,
                     lightmapper.antiAliasing,
-                    lightmapper.leakDetection
+                    lightmapper.leakDetection,
+                    lightmapper.bicubicSampling
                 );
 
                 Bake.Start(lightmapper, config);

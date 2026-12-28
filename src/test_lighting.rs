@@ -152,6 +152,7 @@ mod tests {
                 coverage_min_threshold: 0.1,
                 antialiasing: true,
                 leak_detection: LeakDetection::BlockCompression,
+                bicubic: false,
             };
 
             TestScene {
@@ -975,15 +976,18 @@ mod tests {
         let solid = [5.6, 18.4, 5.6, 18.4];
         // the way out of the second box is through the first one
         let overlapping = [5.6, 7.2, 6.6, 18.4];
-        for (name, mode, walls, hidden) in [
-            ("block", LeakDetection::BlockCompression, solid, 10..=13),
-            ("overlapping", LeakDetection::BlockCompression, overlapping, 10..=13),
-            ("bilinear", LeakDetection::Bilinear, solid, 7..=16),
+        for (name, mode, bicubic, walls, hidden) in [
+            ("block", LeakDetection::BlockCompression, false, solid, 10..=13),
+            ("overlapping", LeakDetection::BlockCompression, false, overlapping, 10..=13),
+            ("bilinear", LeakDetection::Bilinear, false, solid, 7..=16),
+            ("block_bicubic", LeakDetection::BlockCompression, true, solid, 11..=12),
+            ("bicubic", LeakDetection::Bilinear, true, solid, 8..=15),
         ] {
             // the second one has triangles smaller than a texel
             for segments in [1, 80] {
                 let mut scene = TestScene::new(128, hardware_rt);
                 scene.config.leak_detection = mode;
+                scene.config.bicubic = bicubic;
                 scene.config.coverage_max_samples = 32;
                 scene.config.coverage_min_threshold = 0.0;
                 let cell = texel_floor(&mut scene, 32, 0.0, segments);
@@ -1165,16 +1169,28 @@ mod tests {
     /// Thin strips packed into single rows and columns right next to each other. Each one faces a
     /// different direction, so any light that leaks between them changes the result.
     fn lighting_collapsed_charts(hardware_rt: bool) {
-        const SIZE: usize = 64;
+        lighting_packed_charts(hardware_rt, 64, true, false);
+    }
+
+    /// The same with bicubic filtering, which also needs a margin around collapsed charts
+    fn lighting_bicubic_charts(hardware_rt: bool) {
+        for collapse in [false, true] {
+            lighting_packed_charts(hardware_rt, 128, collapse, true);
+        }
+    }
+
+    fn lighting_packed_charts(hardware_rt: bool, size: usize, collapse: bool, bicubic: bool) {
         const STRIPS: usize = 100;
 
-        let mut scene = TestScene::new(SIZE, hardware_rt);
+        let mut scene = TestScene::new(size, hardware_rt);
         scene.config.preview_settings.dilate = true;
         scene.config.preview_settings.fix_seams = true;
+        scene.config.bicubic = bicubic;
         sun_from_above(&mut scene);
 
-        let mut packer = UVPacker::new(SIZE as u32, SIZE as u32, 10, true, 1.0);
-        packer.collapse_charts = true;
+        let mut packer = UVPacker::new(size as u32, size as u32, 10, true, 1.0);
+        packer.collapse_charts = collapse;
+        packer.bicubic = bicubic;
 
         // both parts of a strip share an edge, so it's a seam
         for i in 0..STRIPS * 2 {
@@ -1215,26 +1231,35 @@ mod tests {
             None,
         );
         assert!(packer.pack());
-        assert!(packer.has_collapsed_charts(0));
+        assert_eq!(packer.has_collapsed_charts(0), collapse);
 
         let count = scene.uvs.len();
         let mut output_uvs = vec![Vec2::ZERO; count];
         assert!(packer.get_mesh_uvs(0, false, &mut output_uvs));
         assert!(packer.get_mesh_uvs(0, true, &mut scene.uvs));
-        scene.output_uvs = output_uvs.clone();
+        if collapse {
+            scene.output_uvs = output_uvs.clone();
+        }
 
         let normals = scene.normals.clone();
-        let baked = scene.bake("lighting_collapsed_charts");
+        let baked = scene.bake(&format!("lighting_packed_charts_{collapse}_{bicubic}"));
 
         let sample = |uv: Vec2| -> f32 {
-            let p = uv * SIZE as f32 - 0.5;
-            let f = p - p.floor();
+            let p = uv * size as f32 - 0.5;
+            // cubic B-spline or linear
+            let weight = |d: f32| match d.abs() {
+                d if !bicubic => (1.0 - d).max(0.0),
+                d if d < 1.0 => (4.0 - 6.0 * d * d + 3.0 * d * d * d) / 6.0,
+                d => (2.0 - d).max(0.0).powi(3) / 6.0,
+            };
             let mut sum = 0.0;
-            for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let weight = (vec2(x as f32, y as f32) - 1.0 + f).abs();
-                let tx = (p.x.floor() as i32 + x).clamp(0, SIZE as i32 - 1) as usize;
-                let ty = (p.y.floor() as i32 + y).clamp(0, SIZE as i32 - 1) as usize;
-                sum += baked.diffuse[ty * SIZE + tx][1] * weight.x * weight.y;
+            for y in p.y.floor() as i32 - 1..p.y.floor() as i32 + 3 {
+                for x in p.x.floor() as i32 - 1..p.x.floor() as i32 + 3 {
+                    let tx = x.clamp(0, size as i32 - 1) as usize;
+                    let ty = y.clamp(0, size as i32 - 1) as usize;
+                    let weight = weight(p.x - x as f32) * weight(p.y - y as f32);
+                    sum += baked.diffuse[ty * size + tx][1] * weight;
+                }
             }
             sum
         };
@@ -1378,6 +1403,7 @@ mod tests {
         lighting_furnace,
         lighting_unity_rows,
         lighting_collapsed_charts,
+        lighting_bicubic_charts,
         lighting_collapsed_denoiser,
         lighting_lights,
         lighting_emission,
