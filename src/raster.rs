@@ -413,7 +413,37 @@ pub fn decompact_combined_sh(
     }
 }
 
-pub fn dilate_texture(pixels: &mut [Vec4], mask: &mut [bool], resolution: usize, radius: usize) {
+/// Texels of collapsed charts, empty if there are none. They are right next to other charts and all
+/// texels they read are baked, so they can't be used to fill empty ones.
+pub fn collapsed_texels(texels: &Texels, mesh: &Mesh, group: &LightmapGroup) -> Vec<bool> {
+    if mesh.output_uvs.is_empty() {
+        return Vec::new();
+    }
+
+    let resolution = group.settings.width as usize;
+    let mut collapsed = vec![false; resolution * resolution];
+    for texel in 0..texels.front_texel_count {
+        if texels.group(texel, mesh) != group.id {
+            continue;
+        }
+        let visibility = texels.first(texel);
+        let first = visibility.primitive_id as usize * 3;
+        for &vertex in &mesh.indices[first..first + 3] {
+            if mesh.output_uvs[vertex as usize] != mesh.vertices[vertex as usize].uv {
+                collapsed[visibility.index(resolution)] = true;
+            }
+        }
+    }
+    collapsed
+}
+
+pub fn dilate_texture(
+    pixels: &mut [Vec4],
+    mask: &mut [bool],
+    collapsed: &[bool],
+    resolution: usize,
+    radius: usize,
+) {
     let mask = &mut mask[0..(resolution * resolution)];
 
     for y in 0..resolution {
@@ -452,7 +482,7 @@ pub fn dilate_texture(pixels: &mut [Vec4], mask: &mut [bool], resolution: usize,
                     let dist = dx * dx + dy * dy;
 
                     let sample_cov = pixels[si].w;
-                    if sample_cov <= 0.0 {
+                    if sample_cov <= 0.0 || collapsed.get(si) == Some(&true) {
                         continue;
                     }
 
@@ -484,7 +514,13 @@ pub fn dilate_texture(pixels: &mut [Vec4], mask: &mut [bool], resolution: usize,
     }
 }
 
-pub fn dilate_shadowmask(color: &mut [Vec4], coverage: &[f32], resolution: usize, radius: usize) {
+pub fn dilate_shadowmask(
+    color: &mut [Vec4],
+    coverage: &[f32],
+    collapsed: &[bool],
+    resolution: usize,
+    radius: usize,
+) {
     for y in 0..resolution {
         for x in 0..resolution {
             let index = y * resolution + x;
@@ -520,7 +556,7 @@ pub fn dilate_shadowmask(color: &mut [Vec4], coverage: &[f32], resolution: usize
                     let dist = dx * dx + dy * dy;
 
                     let sample_cov = coverage[sy * resolution + sx];
-                    if sample_cov <= 0.0 {
+                    if sample_cov <= 0.0 || collapsed.get(si) == Some(&true) {
                         continue;
                     }
 

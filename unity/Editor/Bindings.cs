@@ -399,6 +399,14 @@ namespace Glim
             public Vector2 lightmap_scale;
             public Vector2 lightmap_offset;
 
+            /// <summary>
+            /// Lightmap uvs that are used after the bake, only different for collapsed charts.
+            /// The other ones are used if it's null, with this scale and offset
+            /// </summary>
+            public Vector2* output_uvs;
+            public Vector2 output_scale;
+            public Vector2 output_offset;
+
             public float emission_multiplier;
 
             [MarshalAs(UnmanagedType.I1)] public bool fix_seams;

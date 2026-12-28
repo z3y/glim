@@ -19,7 +19,7 @@ use crate::mesh::GEOMETRIES_VARIANTS;
 use crate::meta::{MetaType, write_unity_texture_meta};
 use crate::raster::{
     Texels, block_average_fill, block_average_fill_copy_len, build_compaction,
-    build_texel_triangles, decompact_combined_sh, decompact_diffuse, decompact_directional,
+    build_texel_triangles, collapsed_texels, decompact_combined_sh, decompact_diffuse, decompact_directional,
     decompact_shadowmask, dilate_shadowmask, dilate_texture, encode_directional, luminance,
     rasterize_texels, render_normals,
 };
@@ -1278,6 +1278,7 @@ impl Glim {
                 vertices: Vec::new(),
                 indices: Vec::new(),
                 main_uvs: Vec::new(),
+                output_uvs: Vec::new(),
                 transparent: false,
                 no_shadows: false,
             },
@@ -1285,6 +1286,7 @@ impl Glim {
                 vertices: Vec::new(),
                 indices: Vec::new(),
                 main_uvs: Vec::new(),
+                output_uvs: Vec::new(),
                 transparent: true,
                 no_shadows: false,
             },
@@ -1292,6 +1294,7 @@ impl Glim {
                 vertices: Vec::new(),
                 indices: Vec::new(),
                 main_uvs: Vec::new(),
+                output_uvs: Vec::new(),
                 transparent: false,
                 no_shadows: true,
             },
@@ -1299,6 +1302,7 @@ impl Glim {
                 vertices: Vec::new(),
                 indices: Vec::new(),
                 main_uvs: Vec::new(),
+                output_uvs: Vec::new(),
                 transparent: true,
                 no_shadows: true,
             },
@@ -1733,7 +1737,8 @@ fn bake_shadowmasks(
             &group,
         );
 
-        dilate_shadowmask(buffer, &mut buffer_coverage, resolution, 8);
+        let collapsed = collapsed_texels(&texels, &app.gpu_mesh.merged_mesh, group);
+        dilate_shadowmask(buffer, &buffer_coverage, &collapsed, resolution, 8);
 
         let path = app
             .output_dir
@@ -2944,6 +2949,8 @@ fn render_lightmaps(app: &mut Glim) {
         let elapsed = start.elapsed().as_secs_f32();
         app.benchmarks.push(("Diffuse Decompact", elapsed));
 
+        let collapsed = collapsed_texels(&texels, &app.gpu_mesh.merged_mesh, group);
+
         const DILATE_DENOISE: usize = 1;
         const DILATE_FINAL: usize = 1;
         const BLOCK_FILL: bool = true;
@@ -2951,7 +2958,7 @@ fn render_lightmaps(app: &mut Glim) {
         if settings.denoiser == Denoiser::Oidn {
             // fix denoiser artifacts on edges
             if settings.dilate {
-                dilate_texture(&mut buffer, &mut mask, resolution, DILATE_DENOISE);
+                dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, DILATE_DENOISE);
             }
             match &oidn {
                 Some(oidn) => {
@@ -2969,7 +2976,7 @@ fn render_lightmaps(app: &mut Glim) {
 
         let start = Instant::now();
         if settings.dilate {
-            dilate_texture(&mut buffer, &mut mask, resolution, DILATE_FINAL);
+            dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, DILATE_FINAL);
         }
         let elapsed = start.elapsed().as_secs_f32();
         app.benchmarks.push(("Diffuse Dilate", elapsed));
@@ -3045,7 +3052,7 @@ fn render_lightmaps(app: &mut Glim) {
             if settings.denoiser == Denoiser::Oidn {
                 // fix denoiser artifacts on edges
                 if settings.dilate {
-                    dilate_texture(&mut buffer, &mut mask, resolution, DILATE_DENOISE);
+                    dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, DILATE_DENOISE);
                 }
                 match &oidn {
                     Some(oidn) => {
@@ -3061,8 +3068,8 @@ fn render_lightmaps(app: &mut Glim) {
             render_normals(&mut buffer_copy, &texels, &app.gpu_mesh.merged_mesh, &group);
 
             if settings.dilate {
-                dilate_texture(&mut buffer, &mut mask, resolution, DILATE_FINAL);
-                dilate_texture(&mut buffer_copy, &mut mask, resolution, DILATE_FINAL);
+                dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, DILATE_FINAL);
+                dilate_texture(&mut buffer_copy, &mut mask, &collapsed, resolution, DILATE_FINAL);
             }
 
             if export_debug_textures {
@@ -3127,7 +3134,7 @@ fn render_lightmaps(app: &mut Glim) {
             if settings.denoiser == Denoiser::Oidn {
                 // fix denoiser artifacts on edges
                 if settings.dilate {
-                    dilate_texture(&mut buffer, &mut mask, resolution, DILATE_DENOISE);
+                    dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, DILATE_DENOISE);
                 }
                 match &oidn {
                     Some(oidn) => {
@@ -3141,7 +3148,7 @@ fn render_lightmaps(app: &mut Glim) {
             }
 
             if settings.dilate {
-                dilate_texture(&mut buffer, &mut mask, resolution, DILATE_FINAL);
+                dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, DILATE_FINAL);
             }
 
             if settings.fix_seams {

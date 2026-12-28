@@ -32,18 +32,19 @@ namespace Glim
             _app = app;
         }
 
-        public void AddRenderers(IList<MeshRenderer> renderers, uint groupIndex)
+        public void AddRenderers(IList<MeshRenderer> renderers, uint groupIndex, Dictionary<Renderer, OutputUVs> outputUVs)
         {
             foreach (var mr in renderers)
             {
                 if (mr)
                 {
-                    AddRenderer(mr, groupIndex);
+                    outputUVs.TryGetValue(mr, out var output);
+                    AddRenderer(mr, groupIndex, output);
                 }
             }
         }
 
-        void AddRenderer(MeshRenderer mr, uint groupIndex)
+        unsafe void AddRenderer(MeshRenderer mr, uint groupIndex, OutputUVs output)
         {
             var filter = mr.GetComponent<MeshFilter>();
             if (!filter || !filter.sharedMesh)
@@ -130,6 +131,7 @@ namespace Glim
             var localToWorld = transform.localToWorldMatrix;
             var normalMatrix = localToWorld.inverse.transpose;
             var scaleOffset = mr.lightmapScaleOffset;
+            var outputScaleOffset = output != null ? output.scaleOffset : scaleOffset;
 
             var instance = new Bindings.Instance
             {
@@ -144,6 +146,8 @@ namespace Glim
                 normal_z = normalMatrix.GetColumn(2),
                 lightmap_scale = new Vector2(scaleOffset.x, scaleOffset.y),
                 lightmap_offset = new Vector2(scaleOffset.z, scaleOffset.w),
+                output_scale = new Vector2(outputScaleOffset.x, outputScaleOffset.y),
+                output_offset = new Vector2(outputScaleOffset.z, outputScaleOffset.w),
                 emission_multiplier = rendererSettings ? Mathf.Max(0.0f, rendererSettings.emissionMultiplier) : 1.0f,
                 fix_seams = mr.stitchLightmapSeams,
                 no_shadows = mr.shadowCastingMode == ShadowCastingMode.Off,
@@ -166,11 +170,12 @@ namespace Glim
             using var dataArray = Mesh.AcquireReadOnlyMeshData(uvStream);
             using var uvs = new NativeArray<Vector2>(exported.vertexCount, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
             dataArray[0].GetUVs(1, uvs);
-            unsafe
+            instance.lightmap_uvs = GetPointer(uvs);
+            fixed (Vector2* outputUvs = output?.uvs)
             {
-                instance.lightmap_uvs = GetPointer(uvs);
+                instance.output_uvs = outputUvs;
+                AddInstance(instance);
             }
-            AddInstance(instance);
         }
 
         /// <summary>
@@ -210,6 +215,7 @@ namespace Glim
                 normal_y = Vector3.up,
                 normal_z = Vector3.forward,
                 lightmap_scale = Vector2.one,
+                output_scale = Vector2.one,
                 emission_multiplier = 1.0f,
                 shadow_terminator = true,
             });

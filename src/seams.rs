@@ -91,11 +91,21 @@ pub fn find_seams(mesh: &Mesh) -> Vec<Seam> {
 
     let verts = &mesh.vertices;
 
+    // Collapsed charts have no margin. The uvs for baking are at the edges of the texel, filtering there
+    // would change the charts next to it.
+    let uv = |vertex: u32| -> Vec2 {
+        match mesh.output_uvs.get(vertex as usize) {
+            Some(uv) => *uv,
+            None => verts[vertex as usize].uv,
+        }
+    };
+
     // same position and normal, but not connected in the lightmap
     let is_split = |a: u32, b: u32| -> bool {
+        let is_same_uv = vec2_eq_approx(uv(a), uv(b));
         let (a, b) = (&verts[a as usize], &verts[b as usize]);
         vec3_eq_approx(a.position, b.position)
-            && !vec2_eq_approx(a.uv, b.uv)
+            && !is_same_uv
             && normals_eq_approx(a.decode_normal(), b.decode_normal())
     };
 
@@ -171,15 +181,15 @@ pub fn find_seams(mesh: &Mesh) -> Vec<Seam> {
     let build_seam = |e0: &Edge, e1: &Edge| -> Seam {
         let ve0a = verts[e0.a as usize];
         let ve0b = verts[e0.b as usize];
-        let mut edge0_uv0 = ve0a.uv;
-        let mut edge0_uv1 = ve0b.uv;
+        let mut edge0_uv0 = uv(e0.a);
+        let mut edge0_uv1 = uv(e0.b);
         let edge0_p0 = ve0a.position;
         let edge0_p1 = ve0b.position;
 
         let ve1a = verts[e1.a as usize];
         let ve1b = verts[e1.b as usize];
-        let mut edge1_uv0 = ve1a.uv;
-        let mut edge1_uv1 = ve1b.uv;
+        let mut edge1_uv0 = uv(e1.a);
+        let mut edge1_uv1 = uv(e1.b);
         let edge1_p0 = ve1a.position;
         let edge1_p1 = ve1b.position;
 
@@ -336,8 +346,15 @@ pub fn fix_seams(
                 let b = pixels[taps_b[k] as usize];
                 color_a += a * weights_a[k];
                 color_b += b * weights_b[k];
-                lo = lo.min(a).min(b);
-                hi = hi.max(a).max(b);
+                // in the center of a texel the others aren't read, they can be from a different chart
+                if weights_a[k] > 0.0 {
+                    lo = lo.min(a);
+                    hi = hi.max(a);
+                }
+                if weights_b[k] > 0.0 {
+                    lo = lo.min(b);
+                    hi = hi.max(b);
+                }
             }
 
             // Contrast across the seam at this sample: relative difference of the bilinear values.
@@ -542,6 +559,7 @@ mod tests {
                     ],
                     indices: vec![0, 1, 2, 3, 4, 5],
                     main_uvs: Vec::new(),
+                    output_uvs: Vec::new(),
                     transparent: false,
                     no_shadows: false,
                 };

@@ -1,7 +1,7 @@
 use rayon::iter::{IntoParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 
 use core::slice;
-use glam::{DVec2, Vec2, Vec3};
+use glam::{BVec2, DVec2, Vec2, Vec3};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::ops::Range;
@@ -9,9 +9,27 @@ use std::ops::Range;
 /// With fewer the scale is noticeably smaller than what would fit
 const MIN_ITERATIONS: u32 = 10;
 
+/// Charts up to this many texels wide or high are collapsed on that axis. All their values fit in
+/// one texel, bilinear filtering would only blend it with the padding.
+const COLLAPSE_SIZE: f32 = 1.0;
+
+/// Space between a collapsed chart and the edges of its texel in the UVs used for baking, so rounding
+/// can't move it into the next texel
+const COLLAPSE_INSET: f32 = 1.0 / 16.0;
+
+/// Charts can be larger than the texels they read by this much, it's only rounding error
+const FOOTPRINT_EPS: f32 = 0.0005;
+
 pub struct Chart {
     pub uvs: Vec<Vec2>,
     base_uvs: Vec<Vec2>,
+    /// Largest base uv, the smallest is 0
+    base_size: Vec2,
+    /// Axes where all uvs are in the center of a single texel at the current scale. The ends of the
+    /// other axis are in the center of a texel too, so only covered texels are read.
+    collapsed: BVec2,
+    /// Stretched so both ends of each axis are in the center of a texel
+    grown: bool,
 
     pub indices: Vec<u32>,
     pub mesh_id: usize,
@@ -107,22 +125,135 @@ impl Chart {
 
     /// Size at a packing scale of 1
     fn unscaled_size(&self) -> Vec2 {
-        let mut size = Vec2::ZERO;
-        for uv in &self.base_uvs {
-            size = size.max(*uv);
-        }
-        size * self.user_scale_multiplier * self.world_scale_multiplier
+        self.base_size * self.user_scale_multiplier * self.world_scale_multiplier
     }
 
     /// Scales the chart and draws its bitmap, the memory is reused between iterations
-    fn rasterize(&mut self, scale: f32) {
+    fn rasterize(&mut self, scale: f32, collapse: bool) {
+        self.grown = false;
         self.scale_uvs_from_base(scale);
-        self.bitmap.rasterize(&self.uvs, &self.indices);
+
+        self.collapsed = BVec2::FALSE;
+        if collapse {
+            self.collapsed = self.size().cmple(Vec2::splat(COLLAPSE_SIZE));
+        }
+        if self.collapsed.any() && !self.rasterize_collapsed() {
+            self.collapsed = BVec2::FALSE;
+        }
+        if !self.collapsed.any() {
+            let (width, height) = self.footprint();
+            self.bitmap
+                .rasterize(&self.uvs, &self.indices, width, height);
+        }
 
         self.row_runs.clear();
         for y in 0..self.bitmap.height {
             self.row_runs.push(longest_run(self.bitmap.row(y), false));
         }
+    }
+
+    /// Size in texels at the current scale
+    fn size(&self) -> Vec2 {
+        self.base_size * self.final_scale
+    }
+
+    /// Texels that bilinear filtering reads on each axis if the chart is placed at `margin`
+    fn footprint(&self) -> (u32, u32) {
+        let texels = (self.size() - FOOTPRINT_EPS).ceil().max(Vec2::ZERO) + 1.0;
+        (texels.x as u32, texels.y as u32)
+    }
+
+    /// Distance of the chart from the edge of its bitmap in texels.
+    ///
+    /// Filtering reads the fewest texels if both ends are between the centers of the first and the last
+    /// one. The chart is in the middle of the space that is left, so it covers a part of both.
+    fn margin(&self) -> Vec2 {
+        let (width, height) = self.footprint();
+        let texels = Vec2::new(width as f32, height as f32);
+        ((texels - self.size()) * 0.5).max(Vec2::splat(0.5))
+    }
+
+    /// Scale and offset from the base uvs to pixels of the bitmap, without collapsing
+    fn bitmap_transform(&self) -> (Vec2, Vec2) {
+        let mut scale = Vec2::splat(self.final_scale);
+        let mut offset = self.margin();
+        if !self.grown {
+            return (scale, offset);
+        }
+
+        let (width, height) = self.footprint();
+        let texels = [width, height];
+        for axis in 0..2 {
+            if self.has_size(axis) && texels[axis] > 1 {
+                scale[axis] = (texels[axis] - 1) as f32 / self.base_size[axis];
+                offset[axis] = 0.5;
+            }
+        }
+        (scale, offset)
+    }
+
+    /// What is left of a smaller chart is mostly rounding error
+    fn has_size(&self, axis: usize) -> bool {
+        self.base_size[axis] > 1e-5 * (1.0 + self.chart_uv_min[axis].abs())
+    }
+
+    /// Stretches the chart to the size of its footprint. The new bitmap has the same size, but charts
+    /// that aren't rectangles can cover other pixels of it.
+    fn grow(&mut self) {
+        self.grown = true;
+        let (scale, offset) = self.bitmap_transform();
+        for (uv, &base) in self.uvs.iter_mut().zip(&self.base_uvs) {
+            *uv = base * scale + offset;
+        }
+        let (width, height) = self.footprint();
+        self.bitmap
+            .rasterize(&self.uvs, &self.indices, width, height);
+    }
+
+    /// Draws a single pixel, row or column without any margin.
+    /// Returns false if there are gaps. Nothing is baked there, so the chart needs its margin.
+    fn rasterize_collapsed(&mut self) -> bool {
+        let mut length = 1;
+        let mut axis = 0;
+        if !self.collapsed.all() {
+            axis = self.collapsed.x as usize;
+            length = self.size()[axis].ceil() as u32 + 1;
+        }
+
+        // always drawn as a row first
+        self.bitmap.resize(length, 1);
+        if self.collapsed.all() {
+            self.bitmap.fill_row(0, 1, 0);
+            return true;
+        }
+
+        let scale = (length - 1) as f32 / self.base_size[axis];
+        for triangle in self.indices.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| self.base_uvs[triangle[i] as usize]);
+            if determinant(a, b, c) == 0.0 {
+                continue;
+            }
+            // texels with a part of the triangle, the first one starts at its center
+            const EPS: f32 = 0.01;
+            let min = a[axis].min(b[axis]).min(c[axis]) * scale + 0.5 + EPS;
+            let max = a[axis].max(b[axis]).max(c[axis]) * scale + 0.5 - EPS;
+            let start = min.floor() as u32;
+            let end = (max.ceil() as u32).min(length);
+            if start < end {
+                self.bitmap.fill_row(start, end, 0);
+            }
+        }
+        if self.bitmap.count_pixels() != length as u64 {
+            return false;
+        }
+
+        if axis == 1 {
+            self.bitmap.resize(1, length);
+            for y in 0..length {
+                self.bitmap.fill_row(0, 1, y);
+            }
+        }
+        true
     }
 
     #[cfg(test)]
@@ -156,11 +287,46 @@ impl Chart {
             scale_attempt * self.user_scale_multiplier * self.world_scale_multiplier;
 
         self.final_scale = packing_scale;
+        let (scale, offset) = self.bitmap_transform();
         let source_uv = &self.base_uvs;
         let scaled_uv = &mut self.uvs;
         for i in 0..source_uv.len() {
-            scaled_uv[i] = source_uv[i] * packing_scale;
+            scaled_uv[i] = source_uv[i] * scale + offset;
         }
+    }
+
+    /// Scale and offset from the base uvs to texels of the lightmap.
+    ///
+    /// Collapsed axes are in the center of their texel. With `bake` they are stretched over the whole
+    /// texel instead, because triangles without an area can't be baked.
+    fn texel_transform(&self, bake: bool) -> (Vec2, Vec2) {
+        let mut offset = Vec2::new(self.placed_offset.0 as f32, self.placed_offset.1 as f32);
+
+        let (mut scale, bitmap_offset) = self.bitmap_transform();
+        if !self.collapsed.any() {
+            return (scale, offset + bitmap_offset);
+        }
+
+        for axis in 0..2 {
+            let texel = offset[axis];
+            let size = self.base_size[axis];
+
+            if !self.collapsed.test(axis) {
+                scale[axis] = self.size()[axis].ceil() / size;
+                offset[axis] = texel + 0.5;
+                continue;
+            }
+
+            if bake && self.has_size(axis) {
+                scale[axis] = (1.0 - 2.0 * COLLAPSE_INSET) / size;
+                offset[axis] = texel + COLLAPSE_INSET;
+            } else {
+                scale[axis] = 0.0;
+                offset[axis] = texel + 0.5;
+            }
+        }
+
+        (scale, offset)
     }
 }
 
@@ -277,8 +443,11 @@ pub struct UVPacker {
     height: u32,
     area: f64,
     split_charts: bool,
+    /// Charts that are smaller than a texel on an axis only use a single one, without any margin
+    pub collapse_charts: bool,
     world_scale_exponent: f32,
     coverage: f32,
+    packing_scale: f32,
     iterations: u32,
 }
 
@@ -298,8 +467,10 @@ impl UVPacker {
             height,
             area: width as f64 * height as f64,
             coverage: 0.0,
+            packing_scale: 0.0,
             iterations: iterations.max(MIN_ITERATIONS),
             split_charts,
+            collapse_charts: false,
             world_scale_exponent,
         }
     }
@@ -316,6 +487,9 @@ impl UVPacker {
         let mut chart = Chart {
             uvs: uvs.to_vec(),
             base_uvs: Vec::new(),
+            base_size: Vec2::ZERO,
+            collapsed: BVec2::FALSE,
+            grown: false,
             indices,
             mesh_id,
             vertex_map,
@@ -334,6 +508,9 @@ impl UVPacker {
 
         chart.user_scale_multiplier = user_scale_multiplier;
         chart.base_uvs = chart.uvs.clone();
+        for uv in &chart.base_uvs {
+            chart.base_size = chart.base_size.max(*uv);
+        }
 
         let density = chart.calculate_area_multiplier(positions);
 
@@ -501,19 +678,24 @@ impl UVPacker {
             return false;
         };
 
-        let inv_w = 1.0 / self.width as f32;
-        let inv_h = 1.0 / self.height as f32;
+        self.packing_scale = best_scale;
 
-        for (chart, &(ox, oy)) in self.charts.iter_mut().zip(placements.iter()) {
-            chart.placed_offset = (ox, oy);
+        // the last scale that was tried isn't always the best one
+        let collapse = self.collapse_charts;
+        self.charts
+            .par_iter_mut()
+            .for_each(|chart| chart.rasterize(best_scale, collapse));
 
-            chart.scale_uvs_from_base(best_scale);
+        for (chart, &placement) in self.charts.iter_mut().zip(placements.iter()) {
+            chart.placed_offset = placement;
+        }
+        self.grow_charts();
 
-            // final_scale already includes user and world scale multipliers
-            let s = chart.final_scale;
+        let texel_size = self.texel_size();
+        for chart in &mut self.charts {
+            let (scale, offset) = chart.texel_transform(false);
             for (uv, &base) in chart.uvs.iter_mut().zip(chart.base_uvs.iter()) {
-                uv.x = (base.x * s + ox as f32) * inv_w;
-                uv.y = (base.y * s + oy as f32) * inv_h;
+                *uv = (base * scale + offset) * texel_size;
             }
         }
 
@@ -526,10 +708,53 @@ impl UVPacker {
         true
     }
 
+    /// Stretches the placed charts to the size of their footprint, by less than a texel on each axis.
+    /// Only if it doesn't need any pixels of other charts, so the packing stays the same.
+    fn grow_charts(&mut self) {
+        let mut atlas = Bitmap::new(self.width, self.height);
+        for chart in &self.charts {
+            atlas.paint(&chart.bitmap, chart.placed_offset.0, chart.placed_offset.1);
+        }
+
+        let mut previous = Bitmap::empty();
+        for chart in &mut self.charts {
+            // the ends of these are already in the center of a texel
+            if chart.collapsed.any() {
+                continue;
+            }
+
+            let (x, y) = chart.placed_offset;
+            atlas.paint(&chart.bitmap, x, y);
+
+            std::mem::swap(&mut previous, &mut chart.bitmap);
+            chart.grow();
+
+            if atlas.overlaps(&chart.bitmap, x, y) {
+                chart.grown = false;
+                std::mem::swap(&mut previous, &mut chart.bitmap);
+            }
+            atlas.paint(&chart.bitmap, x, y);
+        }
+    }
+
+    fn texel_size(&self) -> Vec2 {
+        1.0 / Vec2::new(self.width as f32, self.height as f32)
+    }
+
+    /// True if any chart of the mesh is collapsed, its uvs for baking are only different then
+    pub fn has_collapsed_charts(&self, mesh_id: usize) -> bool {
+        let Some(chart_ids) = self.charts_lookup.as_ref().and_then(|x| x.get(&mesh_id)) else {
+            return false;
+        };
+        chart_ids.iter().any(|&i| self.charts[i].collapsed.any())
+    }
+
     /// Single scale/offset for a whole mesh. Only meaningful when the mesh ended up as exactly
     /// one chart (always the case when the mesh was added without splitting). With chart splitting use
     /// `get_mesh_uvs` instead; for meshes with several charts this returns identity.
-    pub fn get_scale_offset(&self, mesh_id: usize) -> (Vec2, Vec2) {
+    ///
+    /// See `Chart::texel_transform` for `bake`.
+    pub fn get_scale_offset(&self, mesh_id: usize, bake: bool) -> (Vec2, Vec2) {
         let Some(lookup) = &self.charts_lookup else {
             return (Vec2::ONE, Vec2::ZERO);
         };
@@ -541,17 +766,9 @@ impl UVPacker {
 
         match chart {
             Some(chart) => {
-                let scale = Vec2::new(
-                    chart.final_scale / self.width as f32,
-                    chart.final_scale / self.height as f32,
-                );
-
-                let atlas_offset = Vec2::new(
-                    (chart.placed_offset.0 as f32) / self.width as f32,
-                    (chart.placed_offset.1 as f32) / self.height as f32,
-                );
-
-                let offset = atlas_offset - chart.chart_uv_min * scale;
+                let (scale, offset) = chart.texel_transform(bake);
+                let scale = scale * self.texel_size();
+                let offset = offset * self.texel_size() - chart.chart_uv_min * scale;
 
                 (scale, offset)
             }
@@ -572,8 +789,8 @@ impl UVPacker {
     /// are written as (0, 0).
     ///
     /// Returns false if `pack` hasn't succeeded yet, the mesh is unknown, or the length
-    /// doesn't match.
-    pub fn get_mesh_uvs(&self, mesh_id: usize, out: &mut [Vec2]) -> bool {
+    /// doesn't match. See `Chart::texel_transform` for `bake`.
+    pub fn get_mesh_uvs(&self, mesh_id: usize, bake: bool, out: &mut [Vec2]) -> bool {
         let Some(lookup) = &self.charts_lookup else {
             return false;
         };
@@ -589,8 +806,10 @@ impl UVPacker {
         if let Some(chart_ids) = lookup.get(&mesh_id) {
             for &ci in chart_ids {
                 let chart = &self.charts[ci];
+                let (scale, offset) = chart.texel_transform(bake);
                 for (local, &orig) in chart.vertex_map.iter().enumerate() {
-                    out[orig as usize] = chart.uvs[local];
+                    out[orig as usize] =
+                        (chart.base_uvs[local] * scale + offset) * self.texel_size();
                 }
             }
         }
@@ -619,9 +838,10 @@ impl UVPacker {
         // Moving charts only helps when there are few, with many the small ones fill the gaps anyway
         let retries = if self.charts.len() <= 1000 { 5 } else { 0 };
 
+        let collapse = self.collapse_charts;
         self.charts
             .par_iter_mut()
-            .for_each(|chart| chart.rasterize(scale));
+            .for_each(|chart| chart.rasterize(scale, collapse));
 
         let mut covered = 0;
         for chart in &self.charts {
@@ -669,6 +889,12 @@ impl UVPacker {
         self.coverage
     }
 
+    /// Scale of all charts from UVs to texels, before the multipliers of each one.
+    /// With a world scale exponent of 1 it's the number of texels per world space unit.
+    pub fn get_packing_scale(&self) -> f32 {
+        self.packing_scale
+    }
+
     #[cfg(test)]
     pub fn charts(&self) -> &[Chart] {
         &self.charts
@@ -679,13 +905,7 @@ impl UVPacker {
     pub fn atlas_bitmap(&self) -> Bitmap {
         let mut atlas = Bitmap::new(self.width, self.height);
         for chart in &self.charts {
-            let mut uvs = chart.base_uvs.clone();
-            for uv in &mut uvs {
-                *uv *= chart.final_scale;
-            }
-            let mut bitmap = Bitmap::empty();
-            bitmap.rasterize(&uvs, &chart.indices);
-            atlas.paint(&bitmap, chart.placed_offset.0, chart.placed_offset.1);
+            atlas.paint(&chart.bitmap, chart.placed_offset.0, chart.placed_offset.1);
         }
         atlas
     }
@@ -1019,27 +1239,22 @@ impl Bitmap {
         count
     }
 
-    fn rasterize(&mut self, uvs: &[Vec2], indices: &[u32]) {
-        let mut max_x = 0.0_f32;
-        let mut max_y = 0.0_f32;
-        for uv in uvs {
-            max_x = max_x.max(uv.x);
-            max_y = max_y.max(uv.y);
-        }
-
-        self.width = ((max_x + 1.5).floor() as i32 + 1) as u32;
-        self.height = ((max_y + 1.5).floor() as i32 + 1) as u32;
-        self.row_stride = (self.width as usize + 63) / 64;
+    /// Clears all pixels
+    fn resize(&mut self, width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
+        self.row_stride = (width as usize + 63) / 64;
         self.pixels.clear();
-        self.pixels
-            .resize(self.row_stride * self.height as usize, 0);
+        self.pixels.resize(self.row_stride * height as usize, 0);
+    }
 
-        let uv_offset = Vec2::new(1.0, 1.0);
+    fn rasterize(&mut self, uvs: &[Vec2], indices: &[u32], width: u32, height: u32) {
+        self.resize(width, height);
 
         for chunk in indices.chunks_exact(3) {
-            let a = uvs[chunk[0] as usize] + uv_offset;
-            let b = uvs[chunk[1] as usize] + uv_offset;
-            let c = uvs[chunk[2] as usize] + uv_offset;
+            let a = uvs[chunk[0] as usize];
+            let b = uvs[chunk[1] as usize];
+            let c = uvs[chunk[2] as usize];
             rasterize_triangle_bilinear(a, b, c, self);
         }
     }
@@ -1107,6 +1322,10 @@ impl Bitmap {
         None
     }
 
+    fn overlaps(&self, other: &Bitmap, ox: u32, oy: u32) -> bool {
+        (0..other.height).any(|row| self.row_overlap_skip(other, row, ox, oy).is_some())
+    }
+
     /// If row `cy` of the other bitmap overlaps at this offset, returns the distance to the next free pixel
     #[inline]
     fn row_overlap_skip(&self, other: &Bitmap, cy: u32, ox: u32, oy: u32) -> Option<u32> {
@@ -1153,7 +1372,8 @@ fn rasterize_triangle_bilinear(a: Vec2, b: Vec2, c: Vec2, bm: &mut Bitmap) {
     let tri_max_y = ((max_y + 0.5).ceil() as i32).min(bm.height as i32).max(0) as u32;
 
     let extent = (max_x - min_x).max(max_y - min_y).max(1.0);
-    let eps = 1e-5 * extent;
+    // More than the rounding error of the UVs, but a lot less than a visible filtering weight at 8k
+    let eps = 1e-6 * extent;
 
     // A pixel is covered if the 2x2 texel square around it (center +-1) overlaps the triangle.
     // Each axis limits the centers in a row to an interval, so whole rows can be filled at once.
@@ -1209,15 +1429,18 @@ pub unsafe extern "C" fn uvpacker_create(
     height: u32,
     iterations: u32,
     split_charts: bool,
+    collapse_charts: bool,
     world_scale_exponent: f32,
 ) -> *mut UVPacker {
-    Box::into_raw(Box::new(UVPacker::new(
+    let mut packer = UVPacker::new(
         width,
         height,
         iterations,
         split_charts,
         world_scale_exponent,
-    ))) as *mut UVPacker
+    );
+    packer.collapse_charts = collapse_charts;
+    Box::into_raw(Box::new(packer))
 }
 
 #[unsafe(no_mangle)]
@@ -1318,16 +1541,32 @@ pub struct ScaleOffset {
 
 /// Only valid for meshes that were packed as a single chart (added without splitting).
 /// With chart splitting use `uvpacker_get_mesh_uvs`.
+/// Collapsed charts have an area with `bake`, the lightmap has to be baked with those.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uvpacker_get_scale_offset(
     handle: *mut UVPacker,
     chart: u32,
+    bake: bool,
 ) -> ScaleOffset {
     let packer = unsafe { &mut *handle };
 
-    let (scale, offset) = packer.get_scale_offset(chart as usize);
+    let (scale, offset) = packer.get_scale_offset(chart as usize, bake);
 
     ScaleOffset { scale, offset }
+}
+
+/// The UVs for baking are only different if this returns true
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uvpacker_has_collapsed_charts(
+    handle: *mut UVPacker,
+    mesh_id: u32,
+) -> bool {
+    if handle.is_null() {
+        return false;
+    }
+
+    let packer = unsafe { &*handle };
+    packer.has_collapsed_charts(mesh_id as usize)
 }
 
 /// Returns the vertex count of the mesh registered under `mesh_id` (0 if unknown).
@@ -1346,10 +1585,12 @@ pub unsafe extern "C" fn uvpacker_get_mesh_vertex_count(
 
 /// Fills `out_uvs` (length `out_count`, must equal the mesh's vertex count) with the packed
 /// UVs, index-compatible with the input mesh. Works in both modes.
+/// Collapsed charts have an area with `bake`, the lightmap has to be baked with those.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uvpacker_get_mesh_uvs(
     handle: *mut UVPacker,
     mesh_id: u32,
+    bake: bool,
     out_uvs: *mut Vec2,
     out_count: u32,
 ) -> bool {
@@ -1360,7 +1601,7 @@ pub unsafe extern "C" fn uvpacker_get_mesh_uvs(
     let packer = unsafe { &*handle };
     let out = unsafe { slice::from_raw_parts_mut(out_uvs, out_count as usize) };
 
-    packer.get_mesh_uvs(mesh_id as usize, out)
+    packer.get_mesh_uvs(mesh_id as usize, bake, out)
 }
 
 #[unsafe(no_mangle)]
@@ -1371,6 +1612,16 @@ pub unsafe extern "C" fn uvpacker_get_coverage(handle: *mut UVPacker) -> f32 {
 
     let packer = unsafe { &*handle };
     packer.get_coverage()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uvpacker_get_packing_scale(handle: *mut UVPacker) -> f32 {
+    if handle.is_null() {
+        return 0.0;
+    }
+
+    let packer = unsafe { &*handle };
+    packer.get_packing_scale()
 }
 
 #[unsafe(no_mangle)]
@@ -1398,11 +1649,33 @@ mod tests {
             (seed >> 8) as f32 / (1 << 24) as f32
         };
 
-        for charts_count in [1, 2, 7, 40, 300, 1500] {
+        for (charts_count, collapse) in [
+            (1, false),
+            (2, false),
+            (7, false),
+            (40, false),
+            (300, false),
+            (1500, false),
+            (2, true),
+            (40, true),
+            (300, true),
+            (1500, true),
+        ] {
             let mut packer = UVPacker::new(SIZE as u32, SIZE as u32, 10, false, 0.0);
+            packer.collapse_charts = collapse;
             for mesh_id in 0..charts_count {
                 // triangle fans, so there are concave charts with space for others inside
-                let size = Vec2::new(0.1 + random(), 0.1 + random() * random() * 3.0);
+                let mut size = Vec2::new(0.1 + random(), 0.1 + random() * random() * 3.0);
+                if collapse && mesh_id % 4 != 0 {
+                    // vertical and horizontal strips, and small charts
+                    let small = 0.0001 + 0.01 * random();
+                    if mesh_id % 4 != 1 {
+                        size.x = small;
+                    }
+                    if mesh_id % 4 != 2 {
+                        size.y = small;
+                    }
+                }
                 let mut uvs = vec![size * 0.5];
                 let mut indices = Vec::new();
                 for i in 0..9 {
@@ -1415,6 +1688,13 @@ mod tests {
                 packer.add_mesh(&positions, &uvs, &indices, 1.0, mesh_id, None);
             }
             assert!(packer.pack());
+
+            if collapse {
+                for collapsed in [BVec2::new(true, false), BVec2::new(false, true), BVec2::TRUE] {
+                    let found = packer.charts().iter().any(|x| x.collapsed == collapsed);
+                    assert!(found || charts_count < 40, "{collapsed} is not tested");
+                }
+            }
 
             let mut owners = vec![usize::MAX; (SIZE * SIZE) as usize];
             for chart in packer.charts() {
@@ -1449,7 +1729,220 @@ mod tests {
                     }
                 }
             }
+
+            // Baking only writes to texels the chart owns, and to the one that is read if it's collapsed
+            for chart in packer.charts() {
+                let mut bake_uvs = vec![Vec2::ZERO; chart.uvs.len()];
+                assert!(packer.get_mesh_uvs(chart.mesh_id, true, &mut bake_uvs));
+                let (scale, offset) = packer.get_scale_offset(chart.mesh_id, true);
+
+                for i in 0..chart.uvs.len() {
+                    let uv = chart.uvs[i];
+                    let bake_uv = bake_uvs[i];
+                    let source = chart.base_uvs[i] + chart.chart_uv_min;
+                    let error = (source * scale + offset - bake_uv).abs().max_element();
+                    assert!(error * (SIZE as f32) < 0.02, "wrong scale offset, {error}");
+
+                    for axis in 0..2 {
+                        if !chart.collapsed.test(axis) {
+                            assert_eq!(uv[axis], bake_uv[axis]);
+                            continue;
+                        }
+                        let texel = uv[axis] * SIZE as f32 - 0.5;
+                        assert_eq!(texel, texel.round());
+                        let bake_texel = bake_uv[axis] * SIZE as f32;
+                        assert!(bake_texel > texel && bake_texel < texel + 1.0);
+                    }
+                }
+
+                let mut min = Vec2::MAX;
+                let mut max = Vec2::MIN;
+                for uv in &bake_uvs {
+                    min = min.min(*uv);
+                    max = max.max(*uv);
+                }
+                for axis in 0..2 {
+                    if chart.collapsed.test(axis) {
+                        let size = (max - min)[axis] * SIZE as f32;
+                        assert!((size - 0.875).abs() < 0.01, "size in the bake is {size}");
+                    }
+                }
+            }
         }
+    }
+
+    /// No other subtexel offset reads fewer texels, and the chart covers a part of all that are read
+    #[test]
+    fn packer_smallest_footprint() {
+        let quad = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+        let mut packer = UVPacker::new(64, 64, 10, false, 0.0);
+        packer.add_mesh(&[Vec3::ZERO; 4], &quad, &[0, 1, 2, 0, 2, 3], 1.0, 0, None);
+        let chart = &mut packer.charts[0];
+
+        for i in 1..1000 {
+            let size = i as f32 * 0.013;
+            chart.rasterize(size, false);
+
+            let tolerance = FOOTPRINT_EPS * 0.5;
+            let mut fewest = i32::MAX;
+            for step in 0..200 {
+                let start = step as f32 / 200.0;
+                let first = (start - 0.5 + tolerance).floor() as i32;
+                let last = (start + size - 0.5 - tolerance).ceil() as i32;
+                fewest = fewest.min(last - first + 1);
+            }
+
+            let bitmap = &chart.bitmap;
+            assert_eq!(bitmap.width as i32, fewest, "size {size}");
+            assert_eq!(bitmap.count_pixels(), (fewest * fewest) as u64);
+            assert!(chart.margin().x >= 0.5 && chart.margin().x < 1.0);
+
+            // both ends in the center of a texel, without reading more of them
+            chart.grow();
+            assert_eq!(chart.bitmap.width as i32, fewest);
+            assert_eq!(chart.bitmap.count_pixels(), (fewest * fewest) as u64);
+            assert_eq!(chart.uvs[0], Vec2::splat(0.5));
+            let end = chart.uvs[2] - (fewest as f32 - 0.5);
+            assert!(end.abs().max_element() < 1e-4, "ends at {}", chart.uvs[2]);
+        }
+    }
+
+    /// Large charts can't read texels that aren't in their bitmap, others could be placed there
+    #[test]
+    fn packer_large_charts_dont_leak() {
+        const SIZE: u32 = 8192;
+
+        let mut seed = 7u32;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+
+        let mut packer = UVPacker::new(SIZE, SIZE, 10, false, 0.0);
+        for mesh_id in 0..60 {
+            // L shapes, the edges inside of the bounds are the difficult ones
+            let size = Vec2::new(0.2 + random(), 0.2 + random());
+            let corner = Vec2::new(0.2 + 0.6 * random(), 0.2 + 0.6 * random());
+            let uvs = [
+                Vec2::ZERO,
+                Vec2::X,
+                Vec2::new(1.0, corner.y),
+                Vec2::new(0.0, corner.y),
+                corner,
+                Vec2::new(corner.x, 1.0),
+                Vec2::Y,
+            ]
+            .map(|uv| uv * size);
+            let indices = [0, 1, 2, 0, 2, 3, 3, 4, 5, 3, 5, 6];
+            packer.add_mesh(&[Vec3::ZERO; 7], &uvs, &indices, 1.0, mesh_id, None);
+        }
+        assert!(packer.pack());
+
+        let mut largest_leak = 0.0f64;
+        for chart in packer.charts() {
+            let placed = DVec2::new(chart.placed_offset.0 as f64, chart.placed_offset.1 as f64);
+            for (start, end) in [(0, 1), (1, 2), (2, 4), (4, 5), (5, 6), (6, 0)] {
+                let a = chart.uvs[start].as_dvec2() * SIZE as f64 - placed - 0.5;
+                let b = chart.uvs[end].as_dvec2() * SIZE as f64 - placed - 0.5;
+                let steps = ((b - a).length() * 2.0) as usize + 1;
+                for i in 0..=steps {
+                    let p = a + (b - a) * (i as f64 / steps as f64);
+                    for offset in [DVec2::ZERO, DVec2::X, DVec2::Y, DVec2::ONE] {
+                        let texel = p.floor() + offset;
+                        let weight = 1.0 - (p - texel).abs();
+                        // negative ones are past the end too
+                        if !chart.bitmap.get_pixel(texel.x as i32 as u32, texel.y as i32 as u32) {
+                            largest_leak = largest_leak.max(weight.x * weight.y);
+                        }
+                    }
+                }
+            }
+        }
+        // GPUs usually have 8 bits of precision for the filtering weights
+        assert!(largest_leak < 1.0 / 256.0, "leak weight {largest_leak}");
+    }
+
+    // cargo test --release bench_packer -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_packer() {
+        for (name, quads) in [("quads", true), ("fans", false)] {
+            for (charts_count, size) in [(20, 256), (200, 512), (1500, 512), (1500, 2048), (8000, 1024)] {
+                let mut seed = 7u32;
+                let mut random = || {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    (seed >> 8) as f32 / (1 << 24) as f32
+                };
+                let mut packer = UVPacker::new(size, size, 20, false, 0.0);
+                for mesh_id in 0..charts_count {
+                    let size = Vec2::new(0.1 + random(), 0.1 + random() * random() * 3.0);
+                    let mut uvs = vec![Vec2::ZERO, Vec2::X * size, size, Vec2::Y * size];
+                    let mut indices = vec![0, 1, 2, 0, 2, 3];
+                    if !quads {
+                        uvs = vec![size * 0.5];
+                        indices.clear();
+                        for i in 0..9 {
+                            let angle = i as f32 / 9.0 * std::f32::consts::TAU;
+                            let radius = 0.1 + 0.4 * random();
+                            uvs.push(size * (0.5 + Vec2::from_angle(angle) * radius));
+                            indices.extend([0, 1 + i, 1 + (i + 1) % 9]);
+                        }
+                    }
+                    let positions = vec![Vec3::ZERO; uvs.len()];
+                    packer.add_mesh(&positions, &uvs, &indices, 1.0, mesh_id, None);
+                }
+                let start = std::time::Instant::now();
+                assert!(packer.pack());
+                let time = start.elapsed().as_millis();
+
+                let mut grown = 0;
+                let mut area = 0.0;
+                let mut grown_area = 0.0;
+                for chart in packer.charts() {
+                    let (scale, _) = chart.texel_transform(false);
+                    grown += chart.grown as usize;
+                    area += chart.uv_area * chart.final_scale as f64 * chart.final_scale as f64;
+                    grown_area += chart.uv_area * scale.x as f64 * scale.y as f64;
+                }
+                println!(
+                    "{name} {charts_count} in {size}: scale {:.3} coverage {:.3} {time}ms, {grown} grown, area +{:.1}%",
+                    packer.get_packing_scale(),
+                    packer.get_coverage(),
+                    (grown_area / area - 1.0) * 100.0
+                );
+            }
+        }
+    }
+
+    /// Thin charts don't take space from the others
+    #[test]
+    fn packer_collapse_uses_less_space() {
+        let mut scales = [0.0; 2];
+        for collapse in [false, true] {
+            let mut packer = UVPacker::new(256, 256, 20, false, 0.0);
+            packer.collapse_charts = collapse;
+            for mesh_id in 0..400 {
+                let size = if mesh_id < 10 {
+                    Vec2::ONE
+                } else {
+                    Vec2::new(1.0, 0.001)
+                };
+                let uvs = [Vec2::ZERO, Vec2::X * size, size, Vec2::Y * size];
+                let positions = [Vec3::ZERO; 4];
+                packer.add_mesh(&positions, &uvs, &[0, 1, 2, 0, 2, 3], 1.0, mesh_id, None);
+            }
+            assert!(packer.pack());
+            assert_eq!(packer.has_collapsed_charts(0), false);
+            assert_eq!(packer.has_collapsed_charts(20), collapse);
+            scales[collapse as usize] = packer.get_packing_scale();
+            assert_eq!(packer.get_packing_scale(), packer.charts()[0].final_scale);
+        }
+        println!("scale {} collapsed {}", scales[0], scales[1]);
+        assert!(scales[1] > scales[0] * 1.2);
     }
 
     /// A missing pixel lets charts overlap and leak into each other
@@ -1536,8 +2029,9 @@ mod tests {
         ];
 
         for (i, uvs) in bad_uvs.iter().enumerate() {
-            for split in [false, true] {
+            for (split, collapse) in [(false, false), (true, false), (false, true), (true, true)] {
                 let mut packer = UVPacker::new(128, 128, 10, split, 0.0);
+                packer.collapse_charts = collapse;
                 for mesh_id in 0..20 {
                     packer.add_mesh(
                         &[Vec3::ZERO; 4],
@@ -1566,17 +2060,8 @@ mod tests {
                 let mut atlas = Bitmap::new(128, 128);
                 let mut pixels = 0;
                 for chart in packer.charts() {
-                    let mut bitmap = Bitmap::empty();
-                    bitmap.rasterize(
-                        &chart
-                            .base_uvs
-                            .iter()
-                            .map(|uv| *uv * chart.final_scale)
-                            .collect::<Vec<_>>(),
-                        &chart.indices,
-                    );
-                    pixels += bitmap.count_pixels();
-                    atlas.paint(&bitmap, chart.placed_offset.0, chart.placed_offset.1);
+                    pixels += chart.bitmap.count_pixels();
+                    atlas.paint(&chart.bitmap, chart.placed_offset.0, chart.placed_offset.1);
                 }
                 // overlapping pixels would be cleared
                 assert_eq!(atlas.count_pixels(), pixels);

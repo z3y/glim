@@ -94,6 +94,9 @@ pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     pub main_uvs: Vec<[f32; 4]>,
+    /// Lightmap uvs of each vertex that are used after the bake, empty if they are the same.
+    /// Collapsed charts of the UV packer have no area in these.
+    pub output_uvs: Vec<Vec2>,
 
     pub transparent: bool,
     pub no_shadows: bool,
@@ -226,6 +229,7 @@ impl Mesh {
         let offset = self.vertices.len() as u32;
 
         self.vertices.extend(&mesh.vertices);
+        self.output_uvs.extend(&mesh.output_uvs);
         self.main_uvs.extend(&mesh.main_uvs);
         self.indices.extend(mesh.indices.iter().map(|i| i + offset));
     }
@@ -663,6 +667,7 @@ impl GpuMesh {
                 vertices: Vec::new(),
                 indices: Vec::new(),
                 main_uvs: Vec::new(),
+                output_uvs: Vec::new(),
                 transparent: false,
                 no_shadows: false,
             },

@@ -42,7 +42,7 @@ namespace Glim
             Emission,
         }
 
-        public AsyncGPUReadbackRequest CreateAtlas(IList<Renderer> renderers, AtlasType type, ConservativeMeshCache conservativeMeshes)
+        public AsyncGPUReadbackRequest CreateAtlas(IList<Renderer> renderers, AtlasType type, ConservativeMeshCache conservativeMeshes, Dictionary<Renderer, OutputUVs> outputUVs)
         {
             using var cmd = new CommandBuffer();
             cmd.SetRenderTarget(_rt);
@@ -56,7 +56,7 @@ namespace Glim
                 cmd.ClearRenderTarget(true, true, Color.black);
             }
 
-            RenderMeta(renderers, type, cmd, conservativeMeshes);
+            RenderMeta(renderers, type, cmd, conservativeMeshes, outputUVs);
 
             Graphics.ExecuteCommandBuffer(cmd);
 
@@ -154,7 +154,7 @@ namespace Glim
             }
         }
 
-        void RenderMeta(IList<Renderer> renderers, AtlasType type, CommandBuffer cmd, ConservativeMeshCache conservativeMeshes)
+        void RenderMeta(IList<Renderer> renderers, AtlasType type, CommandBuffer cmd, ConservativeMeshCache conservativeMeshes, Dictionary<Renderer, OutputUVs> outputUVs)
         {
             float near = 0.01f;
             float far = 100f;
@@ -289,6 +289,8 @@ namespace Glim
                     materials = materials,
                     lightmapSo = lightmapSo,
                     baseSo = baseSo,
+                    // the jittered passes also draw to the texels around a chart, collapsed ones have no margin there
+                    jitter = !outputUVs.ContainsKey(renderer),
                 });
             }
 
@@ -327,7 +329,8 @@ namespace Glim
             {
                 var item = items[i];
 
-                for (int offsetIndex = 0; offsetIndex < uvOffset.Length; offsetIndex++)
+                // the last one has no offset
+                for (int offsetIndex = item.jitter ? 0 : uvOffset.Length - 1; offsetIndex < uvOffset.Length; offsetIndex++)
                 {
                     var so = item.baseSo;
                     so.z += uvOffset[offsetIndex].z;
@@ -347,6 +350,7 @@ namespace Glim
             public Material[] materials;
             public Vector4 lightmapSo;
             public Vector4 baseSo;
+            public bool jitter;
         }
 
         // Returns the META pass index to draw for this material in this atlas, or -1 to skip it.

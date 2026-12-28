@@ -42,6 +42,17 @@ Individual renderers can override Scale Offset or Split Charts with the `Glim Re
 | Resolution | `2048` | Width and height of the lightmap texture, from `64` to `8192`. |
 | Scale Exponent | `0.8` | How much the world space size of a mesh affects the scale of its UVs in the lightmap. At maximum it means uniform world space texel density. At minimum the scale of a mesh in the lightmap texture is the same no matter how large the object in the scene is, both a small and large one get the same density.  |
 | Packing Iterations | `10` | Number of attempts to find the largest UV scale that still fits in the lightmap. Stops early once it is found. |
+| Collapse Charts | Off | Collapses charts that are up to 1 texel wide or high to a single row, column or texel. See [below](#collapse-charts). |
+
+### Collapse Charts
+
+Every chart normally needs a margin, so bilinear filtering doesn't blend it with the charts next to it. For a chart thinner than a texel the margin takes up more space than the chart itself. With this enabled its UVs are moved to the exact center of the texels, where filtering doesn't read anything around them, and the margin isn't needed. The space is used to make all charts larger.
+
+The lighting is still baked for the whole area of the chart, but it can't change across the collapsed side.
+
+It works best with **Split Charts** and many small details. With **Scale Offset** the entire mesh has to be that thin.
+
+> Lightmap compression works in blocks of 4x4 texels, so unrelated collapsed charts in the same block can bleed into each other. The denoiser can also blend them slightly.
 
 ## Post Processing
 
