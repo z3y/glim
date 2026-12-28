@@ -72,9 +72,9 @@ It works best with **Split Charts** and many small details. With **Scale Offset*
 |:--|:--|
 | Off | Keeps the noise. |
 | Open Image Denoise | Denoises the finished lightmap with a neural network. Has to be [installed separately](index.html#denoiser-setup), otherwise it's skipped. |
-| Glim | Denoises emission, lights, area lights and each bounce separately on the GPU while baking. Works without installing anything. |
+| Glim | Denoises emission, lights, area lights and the bounces separately on the GPU while baking. Works without installing anything. |
 
-The Glim denoiser measures the noise of every texel and only averages texels that are the same within it, so it keeps more detail in contact shadows and indirect light, and gets closer to the result without a denoiser the more samples are used. Bounces also start from the denoised light. It never mixes charts that are next to each other in the lightmap.
+The Glim denoiser measures the noise of every texel and only averages texels that are the same within it, so it keeps more detail in contact shadows and indirect light, and gets closer to the result without a denoiser the more samples are used. It never mixes charts that are next to each other in the lightmap.
 It takes longer than Open Image Denoise, and with much less than the default samples large blotches can remain. See [how it works](technical-details.html#denoiser).
 
 ## Discard

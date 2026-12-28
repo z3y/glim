@@ -3,6 +3,7 @@
 #include "bindings.slang"
 #include "compaction.slang"
 #include "sample_mask.slang"
+#include "denoise_state.slang"
 
 // Must match denoiser.rs
 struct PushConstants
@@ -12,10 +13,10 @@ struct PushConstants
     uint2 *compaction;
     LightmapInfo *lightmapsInfo;
     uint2 *texelTriangles;
+    // sum of all samples of the term, followed by the directional part
     float *lightmap;
-
-    // [sum of all samples][directional][sum of the first half of the samples][input of the next bounce]
-    float *accumulated;
+    // see denoise_state.slang
+    uint *state;
     // Four layers with the size of the region, see DENOISE_LAYER
     uint4 *scratch;
 
@@ -26,10 +27,8 @@ struct PushConstants
     // pass | border of this dispatch << 8 | size of the region << 16
     uint dispatch;
     uint lightmapGroup; // | front face << 31
-    uint firstRow; // large regions use several dispatches
 
-    // the first half as an average, and the fraction of all samples in it
-    float halfScale;
+    // samples in the first half
     float halfFraction;
     float outputScale;
 
@@ -46,7 +45,7 @@ static const uint DENOISE_LAYER_SURFACES = 1;
 static const uint DENOISE_LAYER_FIRST = 2;
 static const uint DENOISE_LAYER_SECOND = 3;
 // texels around the region that are in the scratch buffer too
-static const int DENOISE_BORDER = 64;
+static const int DENOISE_BORDER = 52;
 
 // Index in a layer, p can be in the border
 uint CellIndex(uint layer, int2 p)
@@ -63,7 +62,7 @@ bool IsInRegion(int2 p)
 // position in the region of a thread
 int2 DispatchTexel(uint2 threadID)
 {
-    return int2(threadID) + int2(0, int(Push.firstRow)) - Push.Border;
+    return int2(threadID) - Push.Border;
 }
 
 // Compacted index of a texel in the region, uint::maxValue if there isn't one
@@ -80,38 +79,20 @@ uint RegionTexel(int2 p)
     return GetCompactedIndex(uint2(coords), lightmapGroup, frontFace);
 }
 
-float3 LoadTexel(float *texels, uint index)
-{
-    return float3(texels[index * 3 + 0], texels[index * 3 + 1], texels[index * 3 + 2]);
-}
-
-void StoreTexel(float *texels, uint index, float3 value)
-{
-    texels[index * 3 + 0] = value.x;
-    texels[index * 3 + 1] = value.y;
-    texels[index * 3 + 2] = value.z;
-}
-
-void AddTexel(float *texels, uint index, float3 value)
-{
-    StoreTexel(texels, index, LoadTexel(texels, index) + value);
-}
-
-// Directional values of a texel, stored one after another for all texels
-uint DirectionalCount()
-{
-    if (LIGHTMAP_MODE == LightmapMode::CombinedSH)
-    {
-        return 2;
-    }
-    return LIGHTMAP_MODE == LightmapMode::DominantDirection ? 1 : 0;
-}
-
-// The filtered light is added to the lightmap, and also replaces the input of the next bounce
+// The filtered light is added to the one of the terms before
 void WriteResult(uint index, float3 color)
 {
-    AddTexel(Push.lightmap, index, color * Push.outputScale);
-    StoreTexel(Push.accumulated, index + Push.texelCount * (2 + DirectionalCount()), color);
+    AddState(Push.state, index, uint(DenoiseValue::Result), color * Push.outputScale);
+}
+
+void WriteDirectional(uint index, uint i, float3 value)
+{
+    AddState(Push.state, index, uint(DenoiseValue::Directional) + i, value);
+}
+
+float3 LoadDirectional(uint index, uint i)
+{
+    return LoadTexel(Push.lightmap, index + Push.texelCount * (1 + i));
 }
 
 // How the world position changes from one texel to the next one
@@ -186,7 +167,7 @@ struct DenoiseCell
     // Lights without soft shadows, and everything they don't reach
     bool IsNoiseFree()
     {
-        return all(deviation <= min(a, b) * 1e-3);
+        return all(deviation <= min(a, b) * 2e-3);
     }
 };
 
@@ -218,21 +199,6 @@ float3 UnpackDeviation(uint packed)
     // 2^(exponent - 15 - 9)
     float scale = asfloat(((packed >> 27) + 103) << 23);
     return float3(packed & 511, (packed >> 9) & 511, (packed >> 18) & 511) * scale;
-}
-
-// f32tof16 needs the shaderFloat16 and shaderInt16 features, these don't
-uint PackHalf2(float2 value)
-{
-    return spirv_asm {
-        result:$$uint = OpExtInst glsl450 PackHalf2x16 $value
-    };
-}
-
-float2 UnpackHalf2(uint packed)
-{
-    return spirv_asm {
-        result:$$float2 = OpExtInst glsl450 UnpackHalf2x16 $packed
-    };
 }
 
 uint4 PackCell(float3 a, float3 b, uint deviation)

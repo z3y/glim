@@ -1873,15 +1873,15 @@ impl BakeTarget<'_> {
         if let Some(denoiser) = self.denoiser
             && sample_index + 1 == half_samples(samples)
         {
-            denoiser.split(vk);
+            denoiser.split(vk, true);
         }
     }
 
-    /// The denoised samples are added to the lightmap, without a denoiser they are already there
-    fn finish(&self, app: &mut Glim, samples: u32, average: bool, scale: f32) {
+    /// The lightmap only has the samples of the current term with a denoiser, see `GlimDenoiser::load_result`
+    fn finish(&self, app: &mut Glim, samples: u32, scale: f32) {
         if let Some(denoiser) = self.denoiser {
             let start = Instant::now();
-            denoiser.denoise(app, samples, average, scale);
+            denoiser.denoise(app, samples, scale);
             let elapsed = start.elapsed().as_secs_f32();
             app.benchmarks.push(("Denoise", elapsed));
         }
@@ -1998,7 +1998,7 @@ fn bake_direct_emission(
 
     let elapsed = start.elapsed().as_secs_f32();
     app.benchmarks.push(("Direct Emission Bake", elapsed));
-    target.finish(app, push.max_samples, false, 1.0);
+    target.finish(app, push.max_samples, 1.0);
 
     bake_direct_emission_shader.destroy(&app.vk);
     drop(bake_direct_emission_shader);
@@ -2118,7 +2118,7 @@ fn bake_direct_lights(
 
     let elapsed = start.elapsed().as_secs_f32();
     app.benchmarks.push(("Direct Lights Bake", elapsed));
-    target.finish(app, samples, false, 1.0);
+    target.finish(app, samples, 1.0);
 
     bake_direct_light_shader.destroy(&app.vk);
     drop(bake_direct_light_shader);
@@ -2144,13 +2144,13 @@ fn bake_indirect(
     }
 
     // Diffuse of the previous and the next bounce, swapped after each one.
-    // The denoiser has its own, the samples can't be in the buffer that gets the denoised result.
+    // With the denoiser all bounces are added to the lightmap and it keeps the input of the next one.
     let bounce_bytes = (size_of::<f32>() * 3 * texels_count) as u64;
     let mut indirect_buffer = Buffer::null();
     let bounce_buffers = match denoiser {
         Some(denoiser) => {
-            denoiser.copy_bounce_input(&app.vk, lightmap);
-            [denoiser.bounce_input_address(), denoiser.samples_address()]
+            denoiser.load_result(&app.vk);
+            [denoiser.state_address(), lightmap.gpu_address]
         }
         None => {
             indirect_buffer = Buffer::empty(
@@ -2179,15 +2179,6 @@ fn bake_indirect(
             [address, address + bounce_bytes]
         }
     };
-    // the directional part is the only one that's added for every sample
-    let target = BakeTarget {
-        address: match denoiser {
-            Some(denoiser) => denoiser.samples_address(),
-            None => lightmap.gpu_address,
-        },
-        denoiser,
-    };
-
     Log::msg(&format!("Baking {} Mixed Lights", mixed_count));
     bake_direct_lights(
         app,
@@ -2199,10 +2190,17 @@ fn bake_indirect(
         true,
         // not a part of the lightmap, and there is less noise than in the bounce itself
         &BakeTarget {
-            address: bounce_buffers[0],
+            address: match denoiser {
+                Some(_) => lightmap.gpu_address,
+                None => bounce_buffers[0],
+            },
             denoiser: None,
         },
     );
+    if let Some(denoiser) = denoiser {
+        denoiser.store_bounce_input(&app.vk);
+        denoiser.begin(&app.vk);
+    }
 
     #[repr(C, align(16))]
     pub struct PushConstants {
@@ -2263,7 +2261,7 @@ fn bake_indirect(
             Some(_) => 0,
             None => lightmap.gpu_address,
         },
-        directional: target.address,
+        directional: lightmap.gpu_address,
     };
 
     let bounce_samples: Vec<u32> = (0..app.config.bounce_count)
@@ -2282,8 +2280,6 @@ fn bake_indirect(
             push.previous_bounce = bounce_buffers[bounce_index as usize % 2];
             push.current_bounce = bounce_buffers[(bounce_index as usize + 1) % 2];
         }
-        target.begin(&app.vk);
-
         let message = format!("Baking Bounce {} ({} samples)", bounce_index + 1, samples);
         Log::msg(&message);
 
@@ -2322,13 +2318,27 @@ fn bake_indirect(
                 vk.cmd_dispatch(cmd, groups_x, 1, 1);
             };
             app.vk.end_single_use_cmd(cmd);
-            target.sample_finished(&app.vk, sample_index, samples);
+            if let Some(denoiser) = denoiser
+                && sample_index + 1 == half_samples(samples)
+            {
+                denoiser.split(&app.vk, bounce_index == 0);
+            }
+        }
+        if let Some(denoiser) = denoiser
+            && bounce_index + 1 < app.config.bounce_count
+        {
+            denoiser.next_bounce(&app.vk, bounce_index == 0);
         }
         elapsed += start.elapsed().as_secs_f32();
-
-        let indirect_intensity = app.config.indirect_intensity;
-        target.finish(app, samples, true, indirect_intensity);
     }
+
+    // the fraction of samples in the first half is the same for all bounces, except for rounding
+    let target = BakeTarget {
+        address: lightmap.gpu_address,
+        denoiser,
+    };
+    let indirect_intensity = app.config.indirect_intensity;
+    target.finish(app, bounce_samples[0], indirect_intensity);
 
     app.benchmarks.push(("Bounces Bake", elapsed));
 
@@ -2735,10 +2745,7 @@ fn render_lightmaps(app: &mut Glim) {
     );
     drop(compaction);
     let target = BakeTarget {
-        address: match &denoiser {
-            Some(denoiser) => denoiser.samples_address(),
-            None => lightmap_texels.gpu_address,
-        },
+        address: lightmap_texels.gpu_address,
         denoiser: denoiser.as_ref(),
     };
 
@@ -2806,6 +2813,7 @@ fn render_lightmaps(app: &mut Glim) {
         denoiser.as_ref(),
     );
     if let Some(denoiser) = denoiser.as_mut() {
+        denoiser.load_result(&app.vk);
         denoiser.destroy(&app.vk);
     }
 

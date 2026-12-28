@@ -40,7 +40,7 @@ fn interleave_with_zero(x: u32) -> u32 {
 }
 
 #[inline]
-fn morton_encode(x: u32, y: u32) -> u32 {
+pub fn morton_encode(x: u32, y: u32) -> u32 {
     interleave_with_zero(x) | (interleave_with_zero(y) << 1)
 }
 

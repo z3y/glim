@@ -14,27 +14,61 @@ enum SmoothPass : uint
     Last = 1,
 };
 
-static const int WINDOW = 5;
+static const int WINDOW = 4;
 static const float STRENGTH = 0.1;
+static const int WIDE_STEP = 3;
+static const int GROUP_SIZE = 8;
+static const uint GROUP_THREADS = GROUP_SIZE * GROUP_SIZE;
+static const uint MAX_TILE_SIZE = GROUP_SIZE + (WINDOW * WIDE_STEP + 1) * 2;
+
+// All texels the group needs. The surfaces are only needed once for each texel of the window, there is no space for them
+// with 32 KiB.
+groupshared uint4 tileGuide[MAX_TILE_SIZE * MAX_TILE_SIZE];
+groupshared uint groupTexels;
 
 [shader("compute")]
-[numthreads(8, 8, 1)]
-void main(uint3 threadID: SV_DispatchThreadID)
+[numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+void main(uint3 groupID: SV_GroupID, uint3 localID: SV_GroupThreadID, uint localIndex: SV_GroupIndex)
 {
     bool last = Push.Pass == uint(SmoothPass::Last);
-    int step = last ? 1 : 3;
+    int step = last ? 1 : WIDE_STEP;
     uint sourceLayer = last ? DENOISE_LAYER_FIRST : DENOISE_LAYER_SECOND;
 
-    int2 p = DispatchTexel(threadID.xy);
-    if (any(p >= int(Push.Size) + Push.Border))
+    int2 tileOrigin = DispatchTexel(groupID.xy * GROUP_SIZE);
+    int2 local = int2(localID.xy);
+    int2 p = tileOrigin + local;
+    uint index = all(p < int(Push.Size) + Push.Border) ? RegionTexel(p) : uint::maxValue;
+
+    if (localIndex == 0)
+    {
+        groupTexels = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (index != uint::maxValue)
+    {
+        InterlockedOr(groupTexels, 1);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (groupTexels == 0)
     {
         return;
     }
-    uint index = RegionTexel(p);
+
+    int tileBorder = WINDOW * step + 1;
+    int tileSize = GROUP_SIZE + tileBorder * 2;
+    for (uint i = localIndex; i < tileSize * tileSize; i += GROUP_THREADS)
+    {
+        int2 q = tileOrigin + int2(i % tileSize, i / tileSize) - tileBorder;
+        tileGuide[i] = LoadUInt4(Push.scratch, CellIndex(sourceLayer, q));
+    }
+    GroupMemoryBarrierWithGroupSync();
+
     if (index == uint::maxValue)
     {
         return;
     }
+    // position of the texel in the tile
+    int tileCenter = (local.y + tileBorder) * tileSize + local.x + tileBorder;
     TexelPlane plane = LoadTexelPlane(index);
 
     // The surrounding texels, and the gradient like in the second pass
@@ -48,7 +82,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
         for (int x = -2; x <= 2; x++)
         {
             int2 q = p + int2(x, y);
-            uint4 packed = LoadUInt4(Push.scratch, CellIndex(sourceLayer, q));
+            uint4 packed = tileGuide[tileCenter + y * tileSize + x];
             if (packed.w == DENOISE_INVALID)
             {
                 continue;
@@ -87,7 +121,8 @@ void main(uint3 threadID: SV_DispatchThreadID)
                 continue;
             }
             int2 offset = int2(x, y) * step;
-            uint4 packed = LoadUInt4(Push.scratch, CellIndex(sourceLayer, p + offset));
+            int tileOther = tileCenter + offset.y * tileSize + offset.x;
+            uint4 packed = tileGuide[tileOther];
             if (packed.w == DENOISE_INVALID)
             {
                 continue;
@@ -108,8 +143,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
             {
                 uint i = firstbitlow(mask);
                 mask &= mask - 1;
-                int2 q = p + offset + int2(i % 3, i / 3) - 1;
-                uint4 neighbor = LoadUInt4(Push.scratch, CellIndex(sourceLayer, q));
+                uint4 neighbor = tileGuide[tileOther + (int(i / 3) - 1) * tileSize + int(i % 3) - 1];
                 if (neighbor.w != DENOISE_INVALID)
                 {
                     distances += NoiseDistance(patch[i], UnpackCell(neighbor), STRENGTH, trendA, trendB);

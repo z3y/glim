@@ -1,6 +1,7 @@
 #include "includes/compaction.slang"
 #include "includes/core.slang"
 #include "includes/sobol_burley.slang"
+#include "includes/denoise_state.slang"
 
 [[vk::push_constant]]
 PushConstants Push;
@@ -21,7 +22,8 @@ struct PushConstants
     LightmapInfo *lightmapsInfo;
     uint2 *texelTriangles;
 
-    // Gets the result after the last sample. Null if it's denoised first.
+    // Gets the result after the last sample. Null if it's denoised first, previousBounce is the state of the denoiser
+    // then, and the samples of all bounces are added to currentBounce.
     float *lightmap;
     // The directional part is always added here, after the diffuse of all texels
     float *directional;
@@ -91,9 +93,16 @@ void main(uint3 threadID: SV_DispatchThreadID)
         uint compactIndex = GetCompactedIndex(surface.coords, surface.lightmapGroup, bounceHit.frontFace);
         if (compactIndex != uint::maxValue)
         {
-            float3 previousDiffuse = float3(previousBounce[compactIndex * 3 + 0],
-                                            previousBounce[compactIndex * 3 + 1],
-                                            previousBounce[compactIndex * 3 + 2]);
+            float3 previousDiffuse;
+            [branch]
+            if (Push.lightmap == nullptr)
+            {
+                previousDiffuse = LoadState((uint *)previousBounce, compactIndex, uint(DenoiseValue::BounceInput));
+            }
+            else
+            {
+                previousDiffuse = LoadTexel(previousBounce, compactIndex);
+            }
 
             if (all(isfinite(previousDiffuse)))
             {
@@ -116,6 +125,14 @@ void main(uint3 threadID: SV_DispatchThreadID)
     }
 
     ValidateSampleColor(color);
+    AddDirectional(Push.directional, index, Push.compactedCount, sh, dominantDirection.xyz, sampleScale);
+
+    float *lightmap = Push.lightmap;
+    if (lightmap == nullptr)
+    {
+        AddToTexel(currentBounce, index, color.rgb * sampleScale);
+        return;
+    }
 
     float4 previous = float4(
         currentBounce[index * 3 + 0],
@@ -128,13 +145,9 @@ void main(uint3 threadID: SV_DispatchThreadID)
     currentBounce[index * 3 + 1] = previous.g;
     currentBounce[index * 3 + 2] = previous.b;
 
-    float *lightmap = Push.lightmap;
-
-    AddDirectional(Push.directional, index, Push.compactedCount, sh, dominantDirection.xyz, sampleScale);
-
     bool last = Push.sampleIndex == (Push.maxSamples - 1);
     [branch]
-    if (last && lightmap != nullptr)
+    if (last)
     {
         previous.rgb *= INDIRECT_INTENSITY;
 

@@ -13,6 +13,8 @@ pub enum ShaderName {
     AdjustProbes,
     ShadowMask,
     DenoisePrepare,
+    DenoiseState,
+    DenoiseFirst,
     DenoiseFilter,
     DenoiseSmooth,
 }
@@ -40,6 +42,8 @@ pub fn load_shader_bytes(name: ShaderName, hardware_rt: bool) -> Vec<u32> {
         ShaderName::BakeDirectEmission => shader_bytes!("bake_direct_emission"),
         ShaderName::ShadowMask => shader_bytes!("bake_shadowmask"),
         ShaderName::DenoisePrepare => shader_bytes!("denoise_prepare"),
+        ShaderName::DenoiseState => shader_bytes!("denoise_state"),
+        ShaderName::DenoiseFirst => shader_bytes!("denoise_first"),
         ShaderName::DenoiseFilter => shader_bytes!("denoise_filter"),
         ShaderName::DenoiseSmooth => shader_bytes!("denoise_smooth"),
     };

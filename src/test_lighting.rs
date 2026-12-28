@@ -1886,6 +1886,21 @@ mod tests {
     fn bench_denoise() {
         let reference = load_exr(DENOISE_REFERENCE);
         let average = average(reference.as_flattened()) as f32;
+        // places that get little light, low frequency noise is the most visible there
+        let mut sorted = Vec::with_capacity(reference.len());
+        for texel in &reference {
+            if texel[1] > 0.0 {
+                sorted.push(texel[1]);
+            }
+        }
+        sorted.sort_unstable_by(f32::total_cmp);
+        let limit = sorted[sorted.len() / 10];
+        let mut dark_reference = reference.clone();
+        for texel in &mut dark_reference {
+            if texel[1] > limit {
+                *texel = [0.0; 3];
+            }
+        }
         for (name, samples) in [("default", [64, 512, 512]), ("high", [256, 2048, 2048])] {
             for denoiser in [Denoiser::Off, Denoiser::Oidn, Denoiser::Glim] {
                 let mut scene = interior_scene(true, samples);
@@ -1894,9 +1909,10 @@ mod tests {
                 let resolution = scene.resolution;
                 let baked = scene.bake("denoise");
                 let (error, low_error) = denoise_error(&baked.diffuse, &reference, resolution);
+                let (_, dark_error) = denoise_error(&baked.diffuse, &dark_reference, resolution);
                 let (fine, coarse) = unevenness(&baked.diffuse, &reference, resolution);
                 println!(
-                    "RESULT {name} {denoiser:?}: error {error:.3}% low frequency {low_error:.3}% unevenness {fine:.3}% {coarse:.3}%"
+                    "RESULT {name} {denoiser:?}: error {error:.3}% low frequency {low_error:.3}% in the darkest texels {dark_error:.3}% unevenness {fine:.3}% {coarse:.3}%"
                 );
                 let path = format!("temp/denoise_{name}_{denoiser:?}.png");
                 save_png(&path, &baked.diffuse, resolution, 0.35 / average);

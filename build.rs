@@ -66,6 +66,16 @@ fn main() {
     });
 
     shaders.push(Shader {
+        src: "denoise_first.slang".into(),
+        dst: "denoise_first.spv".into(),
+    });
+
+    shaders.push(Shader {
+        src: "denoise_state.slang".into(),
+        dst: "denoise_state.spv".into(),
+    });
+
+    shaders.push(Shader {
         src: "denoise_filter.slang".into(),
         dst: "denoise_filter.spv".into(),
     });

@@ -1,4 +1,5 @@
-// Denoises the compacted texels of one lighting term (emission and sky, lights, area lights or one bounce).
+// Second pass of the denoiser, which works on one lighting term at a time (emission and sky, lights, area lights or all
+// bounces).
 //
 // Every term is baked in two halves with independent noise. The difference between them is the real noise of a texel,
 // so the filter only averages texels that are the same within it: non-local means weights with the variance removed
@@ -6,26 +7,21 @@
 // The result is a linear fit of the light around the texel instead of an average, which keeps gradients, contact
 // shadows and the edges of charts (like NFOR, Bitterli et al. 2016).
 //
-// Runs twice. The second pass filters the noisy samples again, with the less noisy result of the first one as the guide.
-// denoise_smooth.slang runs after it.
+// denoise_first.slang does the same without the gradient. This pass filters the noisy samples again, with the less noisy
+// result of the first one as the guide. denoise_smooth.slang runs after it.
 
 #include "includes/denoise.slang"
 
 [[vk::push_constant]]
 PushConstants Push;
 
-enum FilterPass : uint
-{
-    First = 0,
-    Second = 1,
-};
-
 // Largest difference that still counts as noise, relative to its variance
-static const float DENOISE_STRENGTH_FIRST = 0.7;
-static const float DENOISE_STRENGTH_SECOND = 0.5;
+static const float STRENGTH = 0.5;
 
 static const int WINDOW = 8;
-static const int PATCH_EXTENT = 3;
+// only the closest texels of the patch, the guide has little noise
+static const uint PATCH_SIZE = 4;
+static const int PATCH_EXTENT = 1;
 static const int GRADIENT_RADIUS = 2;
 static const int GROUP_SIZE = 8;
 static const int TILE_BORDER = WINDOW + PATCH_EXTENT;
@@ -35,6 +31,7 @@ static const uint TILE_CELLS = TILE_SIZE * TILE_SIZE;
 // All texels the group needs, a texel is used by most of its threads
 groupshared uint4 tileGuide[TILE_CELLS];
 groupshared uint4 tileSurfaces[TILE_CELLS];
+groupshared uint groupTexels;
 
 uint TileIndex(int2 p)
 {
@@ -45,62 +42,74 @@ uint TileIndex(int2 p)
 [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
 void main(uint3 threadID: SV_DispatchThreadID, uint3 groupID: SV_GroupID, uint3 local: SV_GroupThreadID, uint localIndex: SV_GroupIndex)
 {
-    bool second = Push.Pass == uint(FilterPass::Second);
-    uint guideLayer = second ? DENOISE_LAYER_FIRST : DENOISE_LAYER_SAMPLES;
-    uint outputLayer = second ? DENOISE_LAYER_SECOND : DENOISE_LAYER_FIRST;
     int2 tileOrigin = DispatchTexel(groupID.xy * GROUP_SIZE);
+    int2 p = tileOrigin + int2(local.xy);
+
+    bool filtered = all(p < int(Push.Size) + Push.Border);
+    uint index = uint::maxValue;
+    bool inside = all(p >= 0) && all(p < int(Push.Size));
+    DenoiseCell centerSample = {};
+    if (filtered)
+    {
+        uint4 packed = LoadUInt4(Push.scratch, CellIndex(DENOISE_LAYER_SAMPLES, p));
+        filtered = packed.w != DENOISE_INVALID;
+        if (filtered)
+        {
+            centerSample = UnpackCell(packed);
+            index = RegionTexel(p);
+            filtered = !centerSample.IsNoiseFree();
+        }
+        if (!filtered)
+        {
+            StoreUInt4(Push.scratch, CellIndex(DENOISE_LAYER_SECOND, p), packed.w == DENOISE_INVALID ? packed : uint4(packed.xyz, 0));
+            if (index != uint::maxValue && inside)
+            {
+                for (uint i = 0; i < DirectionalCount(); i++)
+                {
+                    WriteDirectional(index, i, LoadDirectional(index, i));
+                }
+            }
+        }
+    }
+
+    // large parts of a lightmap can be empty or without noise
+    if (localIndex == 0)
+    {
+        groupTexels = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (filtered)
+    {
+        InterlockedOr(groupTexels, 1);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (groupTexels == 0)
+    {
+        return;
+    }
 
     for (uint i = localIndex; i < TILE_CELLS; i += GROUP_SIZE * GROUP_SIZE)
     {
-        int2 p = tileOrigin + int2(i % TILE_SIZE, i / TILE_SIZE) - TILE_BORDER;
+        int2 q = tileOrigin + int2(i % TILE_SIZE, i / TILE_SIZE) - TILE_BORDER;
         uint4 guide = DENOISE_INVALID;
         uint4 surface = 0;
-        if (IsInRegion(p))
+        if (IsInRegion(q))
         {
-            guide = LoadUInt4(Push.scratch, CellIndex(guideLayer, p));
-            surface = LoadUInt4(Push.scratch, CellIndex(DENOISE_LAYER_SURFACES, p));
+            guide = LoadUInt4(Push.scratch, CellIndex(DENOISE_LAYER_FIRST, q));
+            surface = LoadUInt4(Push.scratch, CellIndex(DENOISE_LAYER_SURFACES, q));
         }
         tileGuide[i] = guide;
         tileSurfaces[i] = surface;
     }
     GroupMemoryBarrierWithGroupSync();
 
-    int2 p = tileOrigin + int2(local.xy);
-    if (any(p >= int(Push.Size) + Push.Border))
+    if (!filtered)
     {
-        return;
-    }
-
-    uint4 packedCenter = tileGuide[TileIndex(local.xy)];
-    if (packedCenter.w == DENOISE_INVALID)
-    {
-        StoreUInt4(Push.scratch, CellIndex(outputLayer, p), DENOISE_INVALID);
-        return;
-    }
-
-    DenoiseCell centerSample = UnpackCell(LoadUInt4(Push.scratch, CellIndex(DENOISE_LAYER_SAMPLES, p)));
-    uint index = RegionTexel(p);
-    bool inside = all(p >= 0) && all(p < int(Push.Size));
-    if (centerSample.IsNoiseFree())
-    {
-        StoreUInt4(Push.scratch, CellIndex(outputLayer, p), PackCell(centerSample.a, centerSample.b, 0));
-        if (second && inside)
-        {
-            for (uint i = 0; i < DirectionalCount(); i++)
-            {
-                uint offset = index + Push.texelCount * (1 + i);
-                AddTexel(Push.lightmap, offset, LoadTexel(Push.accumulated, offset));
-            }
-        }
         return;
     }
 
     TexelPlane plane = LoadTexelPlane(index);
-    uint centerMask = tileSurfaces[TileIndex(local.xy)].w >> 20;
-
-    const float strength = second ? DENOISE_STRENGTH_SECOND : DENOISE_STRENGTH_FIRST;
-    const uint patchCount = second ? 4 : PATCH_COUNT;
-    centerMask &= (1u << patchCount) - 1;
+    uint centerMask = (tileSurfaces[TileIndex(local.xy)].w >> 20) & ((1u << PATCH_SIZE) - 1);
 
     LinearFit fitA = {};
     LinearFit fitB = {};
@@ -110,9 +119,9 @@ void main(uint3 threadID: SV_DispatchThreadID, uint3 groupID: SV_GroupID, uint3 
     WeightedValue directional[2] = {};
 
     // the texels of the patch around this one stay the same for the whole window
-    DenoiseCell patch[PATCH_COUNT + 1];
-    patch[PATCH_COUNT] = UnpackCell(packedCenter);
-    for (uint i = 0; i < patchCount; i++)
+    DenoiseCell patch[PATCH_SIZE + 1];
+    patch[PATCH_SIZE] = UnpackCell(tileGuide[TileIndex(local.xy)]);
+    for (uint i = 0; i < PATCH_SIZE; i++)
     {
         if ((centerMask & (1u << i)) != 0)
         {
@@ -121,35 +130,30 @@ void main(uint3 threadID: SV_DispatchThreadID, uint3 groupID: SV_GroupID, uint3 
     }
 
     // Local gradient of the guide. Without it only the texels along a contour line would look similar on a smooth
-    // gradient, which is visible as rings. The samples of the first pass are too noisy for it.
-    float2x3 slopeA = 0.0;
-    float2x3 slopeB = 0.0;
-    if (second)
+    // gradient, which is visible as rings.
+    LinearFit fitGradient = {};
+    WeightedValue gradientA = {};
+    WeightedValue gradientB = {};
+    for (int y = -GRADIENT_RADIUS; y <= GRADIENT_RADIUS; y++)
     {
-        LinearFit fit = {};
-        WeightedValue gradientA = {};
-        WeightedValue gradientB = {};
-        for (int y = -GRADIENT_RADIUS; y <= GRADIENT_RADIUS; y++)
+        for (int x = -GRADIENT_RADIUS; x <= GRADIENT_RADIUS; x++)
         {
-            for (int x = -GRADIENT_RADIUS; x <= GRADIENT_RADIUS; x++)
+            uint tileIndex = TileIndex(int2(local.xy) + int2(x, y));
+            uint4 packed = tileGuide[tileIndex];
+            if (packed.w == DENOISE_INVALID)
             {
-                uint tileIndex = TileIndex(int2(local.xy) + int2(x, y));
-                uint4 packed = tileGuide[tileIndex];
-                if (packed.w == DENOISE_INVALID)
-                {
-                    continue;
-                }
-                uint4 surface = tileSurfaces[tileIndex];
-                float weight = plane.Weight(int2(x, y), asfloat(surface.xyz), UnpackSurfaceNormal(surface.w));
-                DenoiseCell cell = UnpackCell(packed);
-                fit.Add(weight, float2(x, y));
-                gradientA.Add(weight, float2(x, y), cell.a);
-                gradientB.Add(weight, float2(x, y), cell.b);
+                continue;
             }
+            uint4 surface = tileSurfaces[tileIndex];
+            float weight = plane.Weight(int2(x, y), asfloat(surface.xyz), UnpackSurfaceNormal(surface.w));
+            DenoiseCell cell = UnpackCell(packed);
+            fitGradient.Add(weight, float2(x, y));
+            gradientA.Add(weight, float2(x, y), cell.a);
+            gradientB.Add(weight, float2(x, y), cell.b);
         }
-        slopeA = gradientA.Slope(fit);
-        slopeB = gradientB.Slope(fit);
     }
+    float2x3 slopeA = gradientA.Slope(fitGradient);
+    float2x3 slopeB = gradientB.Slope(fitGradient);
 
     float2 largest = 0.0;
     for (int y = -WINDOW; y <= WINDOW; y++)
@@ -184,7 +188,7 @@ void main(uint3 threadID: SV_DispatchThreadID, uint3 groupID: SV_GroupID, uint3 
             DenoiseCell other = UnpackCell(packed);
             float3 trendA = slopeA[0] * float(x) + slopeA[1] * float(y);
             float3 trendB = slopeB[0] * float(x) + slopeB[1] * float(y);
-            float2 distances = NoiseDistance(patch[PATCH_COUNT], other, strength, trendA, trendB);
+            float2 distances = NoiseDistance(patch[PATCH_SIZE], other, STRENGTH, trendA, trendB);
             float count = 1.0;
             uint mask = centerMask & (surface.w >> 20);
             while (mask != 0)
@@ -192,7 +196,7 @@ void main(uint3 threadID: SV_DispatchThreadID, uint3 groupID: SV_GroupID, uint3 
                 uint i = firstbitlow(mask);
                 mask &= mask - 1;
                 DenoiseCell neighbor = UnpackCell(tileGuide[TileIndex(q + PATCH[i])]);
-                distances += NoiseDistance(patch[i], neighbor, strength, trendA, trendB);
+                distances += NoiseDistance(patch[i], neighbor, STRENGTH, trendA, trendB);
                 count += 1.0;
             }
             float2 weights = exp(-max(distances / count, 0.0)) * surfaceWeight;
@@ -203,11 +207,8 @@ void main(uint3 threadID: SV_DispatchThreadID, uint3 groupID: SV_GroupID, uint3 
 
             largest = max(largest, weights);
 
-            // the guide of the second pass is not what gets filtered
-            if (second)
-            {
-                other = UnpackCell(LoadUInt4(Push.scratch, CellIndex(DENOISE_LAYER_SAMPLES, p + offset)));
-            }
+            // the guide is not what gets filtered
+            other = UnpackCell(LoadUInt4(Push.scratch, CellIndex(DENOISE_LAYER_SAMPLES, p + offset)));
 
             // crossed, the weight of one half is from the other
             float2 position = float2(offset) / float(WINDOW);
@@ -216,14 +217,14 @@ void main(uint3 threadID: SV_DispatchThreadID, uint3 groupID: SV_GroupID, uint3 
             valueA.Add(weights.y, position, other.a);
             valueB.Add(weights.x, position, other.b);
 
-            if (second && LIGHTMAP_MODE != LightmapMode::NonDirectional)
+            if (LIGHTMAP_MODE != LightmapMode::NonDirectional)
             {
                 float weight = (weights.x + weights.y) * 0.5;
                 uint otherIndex = RegionTexel(p + offset);
                 fitDirectional.Add(weight, position);
                 for (uint i = 0; i < DirectionalCount(); i++)
                 {
-                    directional[i].Add(weight, position, LoadTexel(Push.accumulated, otherIndex + Push.texelCount * (1 + i)));
+                    directional[i].Add(weight, position, LoadDirectional(otherIndex, i));
                 }
             }
         }
@@ -237,28 +238,26 @@ void main(uint3 threadID: SV_DispatchThreadID, uint3 groupID: SV_GroupID, uint3 
         fitB.Add(weights.x, 0.0);
         valueA.Add(weights.y, 0.0, centerSample.a);
         valueB.Add(weights.x, 0.0, centerSample.b);
-        if (second)
+
+        float weight = (weights.x + weights.y) * 0.5;
+        fitDirectional.Add(weight, 0.0);
+        for (uint i = 0; i < DirectionalCount(); i++)
         {
-            float weight = (weights.x + weights.y) * 0.5;
-            fitDirectional.Add(weight, 0.0);
-            for (uint i = 0; i < DirectionalCount(); i++)
-            {
-                directional[i].Add(weight, 0.0, LoadTexel(Push.accumulated, index + Push.texelCount * (1 + i)));
-            }
+            directional[i].Add(weight, 0.0, LoadDirectional(index, i));
         }
     }
 
     float3 a = max(valueA.Evaluate(fitA.Solve()), 0.0);
     float3 b = max(valueB.Evaluate(fitB.Solve()), 0.0);
 
-    StoreUInt4(Push.scratch, CellIndex(outputLayer, p), PackCell(a, b, 0));
+    StoreUInt4(Push.scratch, CellIndex(DENOISE_LAYER_SECOND, p), PackCell(a, b, 0));
 
-    if (second && inside)
+    if (inside)
     {
         float3 fit = fitDirectional.Solve();
         for (uint i = 0; i < DirectionalCount(); i++)
         {
-            AddTexel(Push.lightmap, index + Push.texelCount * (1 + i), directional[i].Evaluate(fit));
+            WriteDirectional(index, i, directional[i].Evaluate(fit));
         }
     }
 }

@@ -3,11 +3,12 @@
 # Unreleased
 
 - Added a denoiser that runs on the GPU while baking and doesn't need Open Image Denoise. The Denoise toggle of lightmap groups is now a Denoiser option with Off, Open Image Denoise and Glim, existing groups keep their setting (`FormerlySerializedAs`, the enum values match the old bool)
-  - Emission and sky, lights, area lights and each bounce are denoised separately, and bounces start from the denoised result of the previous one. The samples of a term are copied after half of them are done, the difference between both halves is the variance of a texel
+  - Emission and sky, lights, area lights and all bounces together are denoised separately, each bounce starts from the samples of the previous one. The sum of the first half of the samples is kept too, the difference between both halves is the variance of a texel
   - Non-local means with cross filtered halves (Rousselle et al. 2012) and a weighted linear fit instead of an average (similar to NFOR, Bitterli et al. 2016). A second pass filters the original samples again with weights from the first one, with the local gradient removed before comparing patches, followed by two a-trous passes at step 3 and 1 on the result
+  - The patches of a workgroup overlap, so the first pass calculates the distances between texels once for each offset in groupshared memory. Regions without texels and groups without noise are skipped
   - Texels are rejected if they aren't where the position derivatives of the current texel predict them, so charts next to each other in the lightmap are never mixed. Surfaces closer together than a texel are told apart by the distance to the plane of the texel, which can only be as large as the normals allow
-  - Runs on the compacted texels in regions of 512x512 with a border of 64 texels, without decompacting. Uses 12 bytes more for each texel, 24 with directional and 36 with combined SH, and up to 25 MiB for the region
-  - In a test interior with the default samples (64 direct, 512 emission, 512 indirect) the relative error is 1.2% compared to 2.9% with Open Image Denoise and 4.3% without a denoiser. It's slower, around 1.7s instead of 0.03s for a 1024x1024 lightmap with 4 bounces
+  - Runs on the compacted texels in regions of 512x512 with a border of 52 texels, without decompacting. Everything it keeps for each texel is stored as half floats and replaces the two bounce buffers, 24 bytes for each texel like without a denoiser, 32 with directional and 36 with combined SH, and up to 23 MiB for the region
+  - In a test interior with the default samples (64 direct, 512 emission, 512 indirect) the relative error is 1.0% compared to 2.9% with Open Image Denoise and 4.3% without a denoiser. It's slower, around 0.4s instead of 0.03s for a 1024x1024 lightmap with 4 bounces
 - Open Image Denoise is only loaded if a lightmap group uses it
 
 > Don't release before there is a new, improved denoiser. The packing below is mathematically correct, but the current denoiser doesn't work well with it

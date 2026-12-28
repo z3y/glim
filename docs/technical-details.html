@@ -25,7 +25,7 @@ It's used for disc lights, soft shadow radius on point and spot lights, and cosi
 
 This is the Glim [denoiser](lightmap-groups.html#denoiser), Open Image Denoise runs on the finished lightmap instead.
 
-Emission and sky, lights, area lights and every bounce are denoised one by one, before they are added together. The edge of a shadow is easy to tell apart from noise in its own term, but not after the noise of the first bounce is added to it.
+Emission and sky, lights, area lights and the indirect light of all bounces are denoised one by one, before they are added together. The edge of a shadow is easy to tell apart from noise in its own term, but not after the noise of the bounces is added to it. Indirect light is a lot smoother, so all bounces are denoised together at the end. The first one starts from the denoised direct light, the others from the samples of the previous one, their noise is averaged over all rays.
 The samples of each term are split into two halves. The difference between them is the noise, so it doesn't have to be guessed.
 
 1. Non-local means compares the patches around two texels relative to their noise (Rousselle et al. 2012). The weights for one half are from the other one, otherwise outliers would find each other. The result is a linear fit of the light instead of an average, like in NFOR (Bitterli et al. 2016), which keeps gradients.

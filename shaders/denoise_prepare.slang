@@ -30,9 +30,10 @@ void LoadSamples(int2 p)
         return;
     }
 
-    float3 total = LoadTexel(Push.accumulated, index);
-    float3 a = LoadTexel(Push.accumulated, index + Push.texelCount * (1 + DirectionalCount())) * Push.halfScale;
-    float3 b = (total - a * Push.halfFraction) / (1.0 - Push.halfFraction);
+    float3 total = LoadTexel(Push.lightmap, index);
+    float3 firstHalf = LoadState(Push.state, index, uint(DenoiseValue::FirstHalf));
+    float3 a = firstHalf / Push.halfFraction;
+    float3 b = (total - firstHalf) / (1.0 - Push.halfFraction);
     StoreUInt4(Push.scratch, cell, PackCell(a, max(b, 0.0), 0));
 
     TexelPlane plane = LoadTexelPlane(index);
@@ -164,11 +165,10 @@ void CopySamples(int2 p)
         return;
     }
 
-    WriteResult(index, LoadTexel(Push.accumulated, index));
+    WriteResult(index, LoadTexel(Push.lightmap, index));
     for (uint i = 0; i < DirectionalCount(); i++)
     {
-        uint offset = index + Push.texelCount * (1 + i);
-        AddTexel(Push.lightmap, offset, LoadTexel(Push.accumulated, offset));
+        WriteDirectional(index, i, LoadDirectional(index, i));
     }
 }
 
