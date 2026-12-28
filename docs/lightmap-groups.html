@@ -50,6 +50,8 @@ Charts are scaled separately on each axis, so texels have the same world space s
 
 It can't fix charts that are stretched diagonally, or where only a part is stretched.
 
+Charts that would be longer than the lightmap are squashed to fit, so they don't make everything else in the group smaller. They have less detail along their length, split the mesh into shorter parts or use a higher resolution if it's too low.
+
 ### Collapse Charts
 
 Every chart normally needs a margin, so bilinear filtering doesn't blend it with the charts next to it. For a chart thinner than a texel the margin takes up more space than the chart itself. With this enabled its UVs are moved to the exact center of the texels, where filtering doesn't read anything around them, and the margin isn't needed. The space is used to make all charts larger. With bicubic [Lightmap Filtering](main-settings.html#lightmap-filtering) the texels next to the center are read too, so a margin of 1 texel is kept.

@@ -47,6 +47,10 @@ pub struct Chart {
     pub chart_uv_min: Vec2,
     /// Scale from the source uvs to the base ones, see `calculate_aspect`
     aspect: Vec2,
+    /// The axes can have different scales, false if there are more charts in it that would lose their margin
+    separate_axes: bool,
+    /// Largest size in texels, longer axes are squashed to it
+    max_size: Vec2,
 
     pub placed_offset: (u32, u32),
     pub final_scale: f32,
@@ -187,7 +191,7 @@ impl Chart {
 
     /// Size in texels at the current scale
     fn size(&self) -> Vec2 {
-        self.base_size * self.final_scale
+        (self.base_size * self.final_scale).min(self.max_size)
     }
 
     /// Texels that are read in addition to the size of a chart if both of its ends are in the center of a texel
@@ -221,6 +225,11 @@ impl Chart {
     /// Scale and offset from the base uvs to pixels of the bitmap, without collapsing
     fn bitmap_transform(&self) -> (Vec2, Vec2) {
         let mut scale = Vec2::splat(self.final_scale);
+        for axis in 0..2 {
+            if self.base_size[axis] * self.final_scale > self.max_size[axis] {
+                scale[axis] = self.max_size[axis] / self.base_size[axis];
+            }
+        }
         let mut offset = self.margin();
         if !self.grown {
             return (scale, offset);
@@ -542,7 +551,7 @@ impl UVPacker {
         user_scale_multiplier: f32,
         mesh_id: usize,
         world_scale_exponent: f32,
-        fix_stretch: bool,
+        separate_axes: bool,
     ) -> Chart {
         let mut chart = Chart {
             uvs: uvs.to_vec(),
@@ -564,10 +573,12 @@ impl UVPacker {
             user_scale_multiplier: 1.0,
             chart_uv_min: Vec2::ZERO,
             aspect: Vec2::ONE,
+            separate_axes,
+            max_size: Vec2::INFINITY,
         };
 
         chart.offset_uvs();
-        if fix_stretch {
+        if separate_axes {
             chart.aspect = chart.calculate_aspect(positions);
             for uv in &mut chart.uvs {
                 *uv *= chart.aspect;
@@ -692,13 +703,7 @@ impl UVPacker {
             return false;
         }
 
-        // Charts can't use more area than there is, or be larger than the lightmap
-        let mut maximum_scale = (self.area / total_area).sqrt() as f32;
-        for chart in &self.charts {
-            let size = chart.unscaled_size();
-            maximum_scale = maximum_scale.min(self.width as f32 / size.x);
-            maximum_scale = maximum_scale.min(self.height as f32 / size.y);
-        }
+        let maximum_scale = self.maximum_scale(total_area);
 
         // None of the orders is the best for every scene, so all of them are tried for each scale
         let mut orders = [
@@ -751,6 +756,7 @@ impl UVPacker {
         self.packing_scale = best_scale;
 
         // the last scale that was tried isn't always the best one
+        self.limit_chart_sizes(best_scale);
         let collapse = self.collapse_charts;
         let filter_radius = self.filter_radius();
         self.charts
@@ -777,6 +783,86 @@ impl UVPacker {
         self.charts_lookup = Some(lookup);
 
         true
+    }
+
+    /// Charts can't use more area than there is, or be larger than the lightmap. Charts with separate axes can be longer
+    /// than it on one of them, otherwise a single one would make all the others smaller. They have as many texels on the
+    /// long axis as they would have at the smaller scale.
+    fn maximum_scale(&mut self, total_area: f64) -> f32 {
+        let resolution = Vec2::new(self.width as f32, self.height as f32);
+        let filter_radius = self.filter_radius();
+
+        let mut limit = f32::INFINITY;
+        for chart in &mut self.charts {
+            let scale = resolution / chart.unscaled_size();
+            chart.filter_radius = filter_radius;
+            if chart.separate_axes {
+                chart.max_size = resolution - chart.filter_texels() as f32;
+                limit = limit.min(scale.max_element());
+            } else {
+                limit = limit.min(scale.min_element());
+            }
+        }
+
+        // squashed charts use less area, which leaves space for a larger scale
+        let mut scale = (self.area / total_area).sqrt() as f32;
+        for _ in 0..32 {
+            if scale >= limit {
+                return limit;
+            }
+            let mut area = 0.0f64;
+            for chart in &self.charts {
+                let size = chart.unscaled_size() * scale;
+                let squash = (chart.max_size / size).min(Vec2::ONE);
+                area += chart.uv_area * scale as f64 * scale as f64 * (squash.x * squash.y) as f64;
+            }
+            let step = (self.area / area).sqrt() as f32;
+            if step < 1.001 {
+                break;
+            }
+            scale *= step;
+        }
+        scale
+    }
+
+    /// Limits the length of the charts with separate axes at this scale, see `maximum_scale`.
+    ///
+    /// Charts as wide as the lightmap would always cross the ones that are as high as it, so one of both leaves enough
+    /// space for the other.
+    fn limit_chart_sizes(&mut self, scale: f32) {
+        // more than this and the scale is too large
+        const MAX_RESERVED: f32 = 0.25;
+
+        let filter_texels = (self.filter_radius() * 2 - 1) as f32;
+        let mut max_size = Vec2::new(self.width as f32, self.height as f32) - filter_texels;
+
+        // width of all charts that are too high, and height of the ones that are too wide
+        let mut reserved = Vec2::ZERO;
+        for chart in &self.charts {
+            let size = chart.unscaled_size() * scale;
+            if !chart.separate_axes {
+                continue;
+            }
+            if size.y > max_size.y {
+                reserved.x += size.x.ceil() + filter_texels;
+            }
+            if size.x > max_size.x {
+                reserved.y += size.y.ceil() + filter_texels;
+            }
+        }
+        if reserved.min_element() > 0.0 {
+            let ratio = reserved / max_size;
+            let axis = if ratio.x < ratio.y { 0 } else { 1 };
+            if ratio[axis] < MAX_RESERVED {
+                max_size[axis] -= reserved[axis];
+            }
+        }
+
+        for chart in &mut self.charts {
+            if chart.separate_axes {
+                chart.max_size = max_size;
+            }
+        }
     }
 
     /// Stretches the placed charts to the size of their footprint, by less than a texel on each axis.
@@ -910,6 +996,7 @@ impl UVPacker {
         scale: f32,
         orders: &mut [Vec<u32>],
     ) -> Option<Vec<(u32, u32)>> {
+        self.limit_chart_sizes(scale);
         // Moving charts only helps when there are few, with many the small ones fill the gaps anyway
         let retries = if self.charts.len() <= 1000 { 5 } else { 0 };
 
@@ -2165,6 +2252,67 @@ mod tests {
         let line = quad.map(|x| x * Vec2::X);
         assert_eq!(aspect(&line, &quad.map(|x| x.extend(0.0)), true), Vec2::ONE);
         assert_eq!(aspect(&quad, &[Vec3::ZERO; 4], true), Vec2::ONE);
+    }
+
+    /// A chart that is longer than the lightmap doesn't make the others smaller
+    #[test]
+    fn packer_squashes_long_charts() {
+        const SIZE: u32 = 256;
+        let quad = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+        let indices = [0, 1, 2, 0, 2, 3];
+
+        for (bicubic, collapse) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut scales = Vec::new();
+            for (long, islands) in [(0, 1), (3, 1), (3, 2)] {
+                let mut packer = UVPacker::new(SIZE, SIZE, 20, false, 1.0);
+                packer.bicubic = bicubic;
+                packer.collapse_charts = collapse;
+                for mesh_id in 0..50 + long {
+                    let is_long = mesh_id >= 50;
+                    // on both axes
+                    let size = match mesh_id {
+                        51 => Vec2::new(0.1, 400.0),
+                        _ if is_long => Vec2::new(400.0, 0.1),
+                        _ => Vec2::ONE,
+                    };
+                    let mut uvs = Vec::new();
+                    let mut positions = Vec::new();
+                    let mut mesh_indices = Vec::new();
+                    for i in 0..if is_long { islands } else { 1 } {
+                        for x in quad {
+                            uvs.push((x + i as f32 * 1.5) * size);
+                            positions.push((x * size).extend(i as f32));
+                        }
+                        mesh_indices.extend(indices.map(|x| x + i * 4));
+                    }
+                    packer.add_mesh(&positions, &uvs, &mesh_indices, 1.0, mesh_id, None);
+                }
+                assert!(packer.pack());
+                scales.push(packer.get_packing_scale());
+
+                for chart in packer.charts() {
+                    let (width, height) = (chart.bitmap.width, chart.bitmap.height);
+                    assert!(chart.placed_offset.0 + width <= SIZE);
+                    assert!(chart.placed_offset.1 + height <= SIZE);
+                    for (uv, base) in chart.uvs.iter().zip(&chart.base_uvs) {
+                        assert!(uv.min_element() >= 0.0 && uv.max_element() <= 1.0);
+                        let (scale, offset) = packer.get_scale_offset(chart.mesh_id, false);
+                        let source = (*base / chart.aspect) + chart.chart_uv_min;
+                        let error = (source * scale + offset - *uv).abs().max_element();
+                        assert!(error * (SIZE as f32) < 0.02, "wrong scale offset, {error}");
+                    }
+                    if long > 0 && islands == 1 && chart.mesh_id >= 50 {
+                        // all of the lightmap except for the margin and the ones in the other direction
+                        let length = (chart.uvs[2] - chart.uvs[0]).max_element() * SIZE as f32;
+                        assert!(length > SIZE as f32 - 20.0, "{length}");
+                    }
+                }
+            }
+            println!("bicubic {bicubic} collapse {collapse}: scale without long charts {}, with {}, not squashed {}", scales[0], scales[1], scales[2]);
+            assert!(scales[1] > scales[0] * 0.85);
+            // charts inside of a mesh have to keep their margin
+            assert!(scales[2] < 1.0);
+        }
     }
 
     /// A missing pixel lets charts overlap and leak into each other
