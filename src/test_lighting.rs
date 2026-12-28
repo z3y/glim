@@ -1244,25 +1244,7 @@ mod tests {
         let normals = scene.normals.clone();
         let baked = scene.bake(&format!("lighting_packed_charts_{collapse}_{bicubic}"));
 
-        let sample = |uv: Vec2| -> f32 {
-            let p = uv * size as f32 - 0.5;
-            // cubic B-spline or linear
-            let weight = |d: f32| match d.abs() {
-                d if !bicubic => (1.0 - d).max(0.0),
-                d if d < 1.0 => (4.0 - 6.0 * d * d + 3.0 * d * d * d) / 6.0,
-                d => (2.0 - d).max(0.0).powi(3) / 6.0,
-            };
-            let mut sum = 0.0;
-            for y in p.y.floor() as i32 - 1..p.y.floor() as i32 + 3 {
-                for x in p.x.floor() as i32 - 1..p.x.floor() as i32 + 3 {
-                    let tx = x.clamp(0, size as i32 - 1) as usize;
-                    let ty = y.clamp(0, size as i32 - 1) as usize;
-                    let weight = weight(p.x - x as f32) * weight(p.y - y as f32);
-                    sum += baked.diffuse[ty * size + tx][1] * weight;
-                }
-            }
-            sum
-        };
+        let sample = |uv: Vec2| sample_lightmap(&baked, uv, bicubic);
 
         let mut brightest = 0.0f32;
         for i in 0..count {
@@ -1277,6 +1259,136 @@ mod tests {
                 "vertex {i} is {value} instead of {expected}"
             );
         }
+    }
+
+    /// Bilinear, or bicubic with a cubic B-spline
+    fn sample_lightmap(baked: &Baked, uv: Vec2, bicubic: bool) -> f32 {
+        let size = baked.resolution as i32;
+        let p = uv * size as f32 - 0.5;
+        let weight = |d: f32| match d.abs() {
+            d if !bicubic => (1.0 - d).max(0.0),
+            d if d < 1.0 => (4.0 - 6.0 * d * d + 3.0 * d * d * d) / 6.0,
+            d => (2.0 - d).max(0.0).powi(3) / 6.0,
+        };
+        let mut sum = 0.0;
+        for y in p.y.floor() as i32 - 1..p.y.floor() as i32 + 3 {
+            for x in p.x.floor() as i32 - 1..p.x.floor() as i32 + 3 {
+                let tx = x.clamp(0, size - 1) as usize;
+                let ty = y.clamp(0, size - 1) as usize;
+                let weight = weight(p.x - x as f32) * weight(p.y - y as f32);
+                sum += baked.diffuse[ty * size as usize + tx][1] * weight;
+            }
+        }
+        sum
+    }
+
+    /// Concave charts with edges in every direction, each one has a different brightness that is the same everywhere
+    /// on it. Anything else is light from other charts or texels without any.
+    fn lighting_chart_leaks(hardware_rt: bool) {
+        const POINTS: usize = 9;
+
+        let mut failed = false;
+        for (bicubic, collapse) in [(false, false), (false, true), (true, false), (true, true)] {
+            for (charts, size) in [(40, 128), (400, 256), (1500, 256)] {
+                let mut seed = 7u32;
+                let mut random = || {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    (seed >> 8) as f32 / (1 << 24) as f32
+                };
+
+                let mut scene = TestScene::new(size, hardware_rt);
+                scene.config.preview_settings.dilate = true;
+                scene.config.coverage_min_threshold = 0.05;
+                scene.config.bicubic = bicubic;
+                sun_from_above(&mut scene);
+
+                for chart in 0..charts {
+                    let origin = vec3((chart % 40) as f32 * 8.0, 0.0, (chart / 40) as f32 * 8.0);
+                    let angle = random() * 1.4;
+                    let right = vec3(angle.cos(), angle.sin(), 0.0);
+                    let normal = vec3(-angle.sin(), angle.cos(), 0.0);
+                    let extent = vec2(0.1 + random(), 0.1 + random() * random() * 3.0);
+                    let base = scene.positions.len() as u32;
+                    for i in 0..=POINTS {
+                        let mut uv = extent * 0.5;
+                        if i > 0 {
+                            let angle = i as f32 / POINTS as f32 * std::f32::consts::TAU;
+                            let radius = 0.1 + 0.4 * random();
+                            uv += extent * Vec2::from_angle(angle) * radius;
+                        }
+                        scene.positions.push(origin + right * uv.x + Vec3::Z * uv.y);
+                        scene.normals.push(normal);
+                        scene.uvs.push(uv);
+                    }
+                    for i in 0..POINTS as u32 {
+                        let next = 1 + (i + 1) % POINTS as u32;
+                        scene.indices.extend([base, base + next, base + 1 + i]);
+                    }
+                }
+                scene.add_material(0, &DIFFUSE);
+
+                let mut packer = UVPacker::new(size as u32, size as u32, 10, true, 0.0);
+                packer.collapse_charts = collapse;
+                packer.bicubic = bicubic;
+                packer.add_mesh(
+                    &scene.positions,
+                    &scene.uvs,
+                    &scene.indices,
+                    1.0,
+                    0,
+                    None,
+                );
+                assert!(packer.pack());
+
+                let count = scene.uvs.len();
+                let mut output_uvs = vec![Vec2::ZERO; count];
+                assert!(packer.get_mesh_uvs(0, false, &mut output_uvs));
+                assert!(packer.get_mesh_uvs(0, true, &mut scene.uvs));
+                if packer.has_collapsed_charts(0) {
+                    scene.output_uvs = output_uvs.clone();
+                }
+
+                let normals = scene.normals.clone();
+                let indices = scene.indices.clone();
+                let baked = scene.bake(&format!("lighting_chart_leaks_{bicubic}_{collapse}"));
+
+                // the light of a surface that faces the sun
+                let mut full = Vec::with_capacity(count);
+                for i in 0..count {
+                    full.push(sample_lightmap(&baked, output_uvs[i], bicubic) / normals[i].y);
+                }
+                full.sort_unstable_by(f32::total_cmp);
+                let full = full[count / 2];
+                assert!(full > 0.0);
+
+                const STEPS: usize = 12;
+                let mut worst = 0.0f32;
+                let mut leaks = 0;
+                let mut samples = 0;
+                for triangle in indices.chunks_exact(3) {
+                    let [a, b, c] = [0, 1, 2].map(|i| output_uvs[triangle[i] as usize]);
+                    let expected = normals[triangle[0] as usize].y;
+                    for i in 0..=STEPS {
+                        for j in 0..=STEPS - i {
+                            let (u, v) = (i as f32 / STEPS as f32, j as f32 / STEPS as f32);
+                            let uv = a + (b - a) * u + (c - a) * v;
+                            let value = sample_lightmap(&baked, uv, bicubic) / full;
+                            let error = (value - expected).abs();
+                            worst = worst.max(error);
+                            leaks += (error > 0.01) as usize;
+                            samples += 1;
+                        }
+                    }
+                }
+                println!(
+                    "LEAKS bicubic {bicubic} collapse {collapse} {charts} in {size}: worst {worst:.4}, {leaks} of {samples} samples"
+                );
+                failed |= worst > 0.01;
+            }
+        }
+        assert!(!failed);
     }
 
     /// Strips that are a single texel wide in the lightmap, without any space between them. Every second one is below
@@ -1404,6 +1516,7 @@ mod tests {
         lighting_unity_rows,
         lighting_collapsed_charts,
         lighting_bicubic_charts,
+        lighting_chart_leaks,
         lighting_collapsed_denoiser,
         lighting_lights,
         lighting_emission,

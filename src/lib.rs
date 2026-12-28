@@ -18,7 +18,7 @@ use crate::lights::LightType;
 use crate::mesh::GEOMETRIES_VARIANTS;
 use crate::meta::{MetaType, write_unity_texture_meta};
 use crate::raster::{
-    Texels, block_average_fill, block_average_fill_copy_len, build_compaction,
+    Compaction, Margins, Texels, block_average_fill, block_average_fill_copy_len, build_compaction,
     build_texel_triangles, decompact_combined_sh, decompact_diffuse, decompact_directional,
     decompact_shadowmask, dilate_shadowmask, dilate_texture, encode_directional, luminance,
     rasterize_texels, render_normals,
@@ -1532,6 +1532,7 @@ fn save_tga(
 fn bake_shadowmasks(
     app: &mut Glim,
     texels: &Texels,
+    compaction: &Compaction,
     texel_triangles: &Buffer,
     buffer: &mut Vec<Vec4>,
 ) {
@@ -1737,8 +1738,14 @@ fn bake_shadowmasks(
             &group,
         );
 
-        let collapsed = margin_free_texels(&app.config, &texels, &app.gpu_mesh.merged_mesh, group);
-        dilate_shadowmask(buffer, &buffer_coverage, &collapsed, resolution, 8);
+        let margins = Margins::new(
+            texels,
+            compaction,
+            &app.gpu_mesh.merged_mesh,
+            group,
+            app.config.bicubic,
+        );
+        dilate_shadowmask(buffer, &buffer_coverage, &margins, 8);
 
         let path = app
             .output_dir
@@ -1759,20 +1766,6 @@ fn bake_shadowmasks(
     }
     readback_buffer.destroy(&app.vk);
     drop(readback_buffer);
-}
-
-/// Texels that can't be used to fill empty ones, see `collapsed_texels`. With bicubic filtering collapsed charts have a
-/// margin like all others.
-fn margin_free_texels(
-    config: &GlimConfig,
-    texels: &Texels,
-    mesh: &Mesh,
-    group: &LightmapGroup,
-) -> Vec<bool> {
-    if config.bicubic {
-        return Vec::new();
-    }
-    raster::collapsed_texels(texels, mesh, group)
 }
 
 fn zero_buffer(vk: &VulkanContext, buffer: &Buffer) {
@@ -2759,7 +2752,6 @@ fn render_lightmaps(app: &mut Glim) {
         &texel_triangles_buffer,
         &lightmap_texels,
     );
-    drop(compaction);
     let target = BakeTarget {
         address: lightmap_texels.gpu_address,
         denoiser: denoiser.as_ref(),
@@ -2843,7 +2835,7 @@ fn render_lightmaps(app: &mut Glim) {
     );
 
     let mut buffer = vec![Vec4::ZERO; max_resolution * max_resolution];
-    bake_shadowmasks(app, &texels, &texel_triangles_buffer, &mut buffer);
+    bake_shadowmasks(app, &texels, &compaction, &texel_triangles_buffer, &mut buffer);
 
     // Everything is traced at this point. The denoiser needs a lot of VRAM,
     // free what is only used for tracing before it's loaded.
@@ -2973,17 +2965,22 @@ fn render_lightmaps(app: &mut Glim) {
         let elapsed = start.elapsed().as_secs_f32();
         app.benchmarks.push(("Diffuse Decompact", elapsed));
 
-        let collapsed = margin_free_texels(&app.config, &texels, &app.gpu_mesh.merged_mesh, group);
+        let margins = Margins::new(
+            &texels,
+            &compaction,
+            &app.gpu_mesh.merged_mesh,
+            group,
+            app.config.bicubic,
+        );
 
         const DILATE_DENOISE: usize = 1;
-        // the texels around a chart that filtering reads
-        let dilate_final = if app.config.bicubic { 2 } else { 1 };
+        let dilate_final = margins.filter_radius;
         const BLOCK_FILL: bool = true;
 
         if settings.denoiser == Denoiser::Oidn {
             // fix denoiser artifacts on edges
             if settings.dilate {
-                dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, DILATE_DENOISE);
+                dilate_texture(&mut buffer, &mut mask, &margins, DILATE_DENOISE);
             }
             match &oidn {
                 Some(oidn) => {
@@ -3001,7 +2998,7 @@ fn render_lightmaps(app: &mut Glim) {
 
         let start = Instant::now();
         if settings.dilate {
-            dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, dilate_final);
+            dilate_texture(&mut buffer, &mut mask, &margins, dilate_final);
         }
         let elapsed = start.elapsed().as_secs_f32();
         app.benchmarks.push(("Diffuse Dilate", elapsed));
@@ -3078,7 +3075,7 @@ fn render_lightmaps(app: &mut Glim) {
             if settings.denoiser == Denoiser::Oidn {
                 // fix denoiser artifacts on edges
                 if settings.dilate {
-                    dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, DILATE_DENOISE);
+                    dilate_texture(&mut buffer, &mut mask, &margins, DILATE_DENOISE);
                 }
                 match &oidn {
                     Some(oidn) => {
@@ -3094,8 +3091,8 @@ fn render_lightmaps(app: &mut Glim) {
             render_normals(&mut buffer_copy, &texels, &app.gpu_mesh.merged_mesh, &group);
 
             if settings.dilate {
-                dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, dilate_final);
-                dilate_texture(&mut buffer_copy, &mut mask, &collapsed, resolution, dilate_final);
+                dilate_texture(&mut buffer, &mut mask, &margins, dilate_final);
+                dilate_texture(&mut buffer_copy, &mut mask, &margins, dilate_final);
             }
 
             if export_debug_textures {
@@ -3161,7 +3158,7 @@ fn render_lightmaps(app: &mut Glim) {
             if settings.denoiser == Denoiser::Oidn {
                 // fix denoiser artifacts on edges
                 if settings.dilate {
-                    dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, DILATE_DENOISE);
+                    dilate_texture(&mut buffer, &mut mask, &margins, DILATE_DENOISE);
                 }
                 match &oidn {
                     Some(oidn) => {
@@ -3175,7 +3172,7 @@ fn render_lightmaps(app: &mut Glim) {
             }
 
             if settings.dilate {
-                dilate_texture(&mut buffer, &mut mask, &collapsed, resolution, dilate_final);
+                dilate_texture(&mut buffer, &mut mask, &margins, dilate_final);
             }
 
             if settings.fix_seams {

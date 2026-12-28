@@ -413,9 +413,168 @@ pub fn decompact_combined_sh(
     }
 }
 
-/// Texels of collapsed charts, empty if there are none. They are right next to other charts and all
-/// texels they read are baked, so they can't be used to fill empty ones.
-pub fn collapsed_texels(texels: &Texels, mesh: &Mesh, group: &LightmapGroup) -> Vec<bool> {
+/// Finds the baked texels that the empty ones around charts are filled from
+pub struct Margins<'a> {
+    texels: &'a Texels,
+    compaction: &'a Compaction,
+    mesh: &'a Mesh,
+    group: &'a LightmapGroup,
+    /// Distance in texels where the filtering weights reach 0, 1 for bilinear and 2 for bicubic
+    pub filter_radius: usize,
+    /// Texels of collapsed charts, empty if there are none. With bilinear filtering they are right next to other charts
+    /// and all texels they read are baked, so they can't be used to fill empty ones.
+    collapsed: Vec<bool>,
+}
+
+impl<'a> Margins<'a> {
+    pub fn new(
+        texels: &'a Texels,
+        compaction: &'a Compaction,
+        mesh: &'a Mesh,
+        group: &'a LightmapGroup,
+        bicubic: bool,
+    ) -> Self {
+        Self {
+            texels,
+            compaction,
+            mesh,
+            group,
+            filter_radius: if bicubic { 2 } else { 1 },
+            collapsed: if bicubic {
+                Vec::new()
+            } else {
+                collapsed_texels(texels, mesh, group)
+            },
+        }
+    }
+
+    /// Closest baked texel up to `radius` texels away from an empty one, `coverage` is 0 for texels that aren't baked.
+    ///
+    /// Charts next to each other can both be close enough, but the UV packer only lets one of them read the texel. The
+    /// coverage is a good guess, a chart that covers more of its last texel reaches further. It can be wrong at corners,
+    /// so the triangles of the texel have to be checked.
+    fn find_source(
+        &self,
+        x: usize,
+        y: usize,
+        radius: usize,
+        coverage: impl Fn(usize) -> f32,
+    ) -> Option<usize> {
+        let best = self.closest(x, y, radius, &coverage, |_, _| true)?;
+        let resolution = self.group.settings.width as usize;
+        if self.is_read(best % resolution, best / resolution, x, y) {
+            return Some(best);
+        }
+
+        let radius = radius.min(self.filter_radius);
+        self.closest(x, y, radius, &coverage, |sx, sy| self.is_read(sx, sy, x, y))
+            .or(Some(best))
+    }
+
+    fn closest(
+        &self,
+        x: usize,
+        y: usize,
+        radius: usize,
+        coverage: &impl Fn(usize) -> f32,
+        include: impl Fn(usize, usize) -> bool,
+    ) -> Option<usize> {
+        let resolution = self.group.settings.width as usize;
+
+        let mut best_index = None;
+        let mut best_ring = usize::MAX;
+        let mut best_cov = 0.0f32;
+        let mut best_dist = usize::MAX;
+
+        let min_x = x.saturating_sub(radius);
+        let max_x = (x + radius).min(resolution - 1);
+        let min_y = y.saturating_sub(radius);
+        let max_y = (y + radius).min(resolution - 1);
+
+        for sy in min_y..=max_y {
+            for sx in min_x..=max_x {
+                let dx = sx.abs_diff(x);
+                let dy = sy.abs_diff(y);
+                let ring = dx.max(dy);
+
+                if ring > best_ring {
+                    continue;
+                }
+
+                let si = sy * resolution + sx;
+                let dist = dx * dx + dy * dy;
+
+                let sample_cov = coverage(si);
+                if sample_cov <= 0.0 || self.collapsed.get(si) == Some(&true) {
+                    continue;
+                }
+
+                let better = ring < best_ring
+                    || sample_cov > best_cov
+                    || (sample_cov == best_cov && dist < best_dist);
+
+                if better && include(sx, sy) {
+                    best_index = Some(si);
+                    best_ring = ring;
+                    best_cov = sample_cov;
+                    best_dist = dist;
+                }
+            }
+        }
+        best_index
+    }
+
+    /// True if filtering reads the texel at (x, y) somewhere on a triangle of the baked one at (sx, sy)
+    fn is_read(&self, sx: usize, sy: usize, x: usize, y: usize) -> bool {
+        // weights below this are only rounding error
+        const EPS: f32 = 0.002;
+
+        let offset = self.compaction.offsets[self.group.id as usize];
+        let cell = morton_encode(sx as u32, sy as u32);
+        let [mask, first] = self.compaction.words[(offset + (cell >> 5)) as usize];
+        let bit = 1u32 << (cell & 31);
+        if mask & bit == 0 {
+            return false;
+        }
+        let texel = first + (mask & (bit - 1)).count_ones();
+
+        let radius = self.filter_radius as f32 - EPS;
+        let resolution = self.group.settings.width as f32;
+        let center = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+        for i in self.texels.triangles(texel as usize) {
+            let triangle = self.texels.visibility[i].primitive_id as usize * 3;
+            let [a, b, c] = [0, 1, 2].map(|i| {
+                let vertex = self.mesh.indices[triangle + i] as usize;
+                let uv = match self.mesh.output_uvs.get(vertex) {
+                    Some(uv) => *uv,
+                    None => self.mesh.vertices[vertex].uv,
+                };
+                uv * resolution - center
+            });
+
+            // separating axes of the triangle and the square around the texel
+            let axes = [
+                Vec2::X,
+                Vec2::Y,
+                (b - a).perp(),
+                (c - b).perp(),
+                (a - c).perp(),
+            ];
+            let separated = axes.iter().any(|axis| {
+                let (pa, pb, pc) = (a.dot(*axis), b.dot(*axis), c.dot(*axis));
+                let extent = (axis.x.abs() + axis.y.abs()) * radius;
+                pa.min(pb).min(pc) > extent || pa.max(pb).max(pc) < -extent
+            });
+            if !separated {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// See `Margins::collapsed`
+fn collapsed_texels(texels: &Texels, mesh: &Mesh, group: &LightmapGroup) -> Vec<bool> {
     if mesh.output_uvs.is_empty() {
         return Vec::new();
     }
@@ -437,147 +596,43 @@ pub fn collapsed_texels(texels: &Texels, mesh: &Mesh, group: &LightmapGroup) -> 
     collapsed
 }
 
-pub fn dilate_texture(
-    pixels: &mut [Vec4],
-    mask: &mut [bool],
-    collapsed: &[bool],
-    resolution: usize,
-    radius: usize,
-) {
+pub fn dilate_texture(pixels: &mut [Vec4], mask: &mut [bool], margins: &Margins, radius: usize) {
+    let resolution = margins.group.settings.width as usize;
     let mask = &mut mask[0..(resolution * resolution)];
 
     for y in 0..resolution {
         for x in 0..resolution {
             let index = y * resolution + x;
-
-            let cov = pixels[index].w;
-            let covered = cov > 0.0;
-
-            if covered {
+            if pixels[index].w > 0.0 {
                 mask[index] = true;
                 continue;
             }
 
-            let mut best_index = None;
-            let mut best_ring = usize::MAX;
-            let mut best_cov = 0.0f32;
-            let mut best_dist = usize::MAX;
-
-            let min_x = x.saturating_sub(radius);
-            let max_x = (x + radius).min(resolution - 1);
-            let min_y = y.saturating_sub(radius);
-            let max_y = (y + radius).min(resolution - 1);
-
-            for sy in min_y..=max_y {
-                for sx in min_x..=max_x {
-                    let dx = sx.abs_diff(x);
-                    let dy = sy.abs_diff(y);
-                    let ring = dx.max(dy);
-
-                    if ring > best_ring {
-                        continue;
-                    }
-
-                    let si = sy * resolution + sx;
-                    let dist = dx * dx + dy * dy;
-
-                    let sample_cov = pixels[si].w;
-                    if sample_cov <= 0.0 || collapsed.get(si) == Some(&true) {
-                        continue;
-                    }
-
-                    let better = ring < best_ring
-                        || sample_cov > best_cov
-                        || (sample_cov == best_cov && dist < best_dist);
-
-                    if better {
-                        best_index = Some(si);
-                        best_ring = ring;
-                        best_cov = sample_cov;
-                        best_dist = dist;
-                    }
-                }
-            }
-
-            if let Some(si) = best_index {
-                pixels[index].x = pixels[si].x;
-                pixels[index].y = pixels[si].y;
-                pixels[index].z = pixels[si].z;
-                mask[index] = true;
-            } else {
-                pixels[index].x = 0.0;
-                pixels[index].y = 0.0;
-                pixels[index].z = 0.0;
-                mask[index] = false;
-            }
+            let source = margins.find_source(x, y, radius, |i| pixels[i].w);
+            let color = match source {
+                Some(source) => pixels[source].truncate(),
+                None => Vec3::ZERO,
+            };
+            pixels[index] = color.extend(pixels[index].w);
+            mask[index] = source.is_some();
         }
     }
 }
 
-pub fn dilate_shadowmask(
-    color: &mut [Vec4],
-    coverage: &[f32],
-    collapsed: &[bool],
-    resolution: usize,
-    radius: usize,
-) {
+pub fn dilate_shadowmask(color: &mut [Vec4], coverage: &[f32], margins: &Margins, radius: usize) {
+    let resolution = margins.group.settings.width as usize;
+
     for y in 0..resolution {
         for x in 0..resolution {
             let index = y * resolution + x;
-
-            let cov = coverage[index];
-            let covered = cov > 0.0;
-
-            if covered {
+            if coverage[index] > 0.0 {
                 continue;
             }
 
-            let mut best_index = None;
-            let mut best_ring = usize::MAX;
-            let mut best_cov = 0.0f32;
-            let mut best_dist = usize::MAX;
-
-            let min_x = x.saturating_sub(radius);
-            let max_x = (x + radius).min(resolution - 1);
-            let min_y = y.saturating_sub(radius);
-            let max_y = (y + radius).min(resolution - 1);
-
-            for sy in min_y..=max_y {
-                for sx in min_x..=max_x {
-                    let dx = sx.abs_diff(x);
-                    let dy = sy.abs_diff(y);
-                    let ring = dx.max(dy);
-
-                    if ring > best_ring {
-                        continue;
-                    }
-
-                    let si = sy * resolution + sx;
-                    let dist = dx * dx + dy * dy;
-
-                    let sample_cov = coverage[sy * resolution + sx];
-                    if sample_cov <= 0.0 || collapsed.get(si) == Some(&true) {
-                        continue;
-                    }
-
-                    let better = ring < best_ring
-                        || sample_cov > best_cov
-                        || (sample_cov == best_cov && dist < best_dist);
-
-                    if better {
-                        best_index = Some(si);
-                        best_ring = ring;
-                        best_cov = sample_cov;
-                        best_dist = dist;
-                    }
-                }
-            }
-
-            if let Some(si) = best_index {
-                color[index] = color[si];
-            } else {
-                color[index] = Vec4::ZERO;
-            }
+            color[index] = match margins.find_source(x, y, radius, |i| coverage[i]) {
+                Some(source) => color[source],
+                None => Vec4::ZERO,
+            };
         }
     }
 }

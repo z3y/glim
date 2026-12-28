@@ -11,8 +11,6 @@
   - In a test interior with the default samples (64 direct, 512 emission, 512 indirect) the relative error is 1.0% compared to 2.9% with Open Image Denoise and 4.3% without a denoiser. It's slower, around 0.4s instead of 0.03s for a 1024x1024 lightmap with 4 bounces
 - Open Image Denoise is only loaded if a lightmap group uses it
 
-> Don't release before there is a new, improved denoiser. The packing below is mathematically correct, but the current denoiser doesn't work well with it
-
 - Added Bicubic Sampling to the Glim Lightmapper, off by default. For shaders that sample lightmaps with a cubic B-spline, which reads 4x4 texels
   - The UV packer draws every texel closer than the filter radius to a triangle, 2 instead of 1. The smallest footprint of a chart is `ceil(size) + 3` texels on each axis instead of `ceil(size) + 1`. Collapsed charts keep a margin of 1 texel, the weights next to the center aren't 0 like with bilinear filtering
   - Dilate fills 2 texels around the charts, and the search area of Leak Detection is 1 texel larger in every direction
@@ -25,6 +23,7 @@
   - Before, they started at the edge of a texel, which always read the one next to it with a weight of 0.5 and needed one more texel for about half of all sizes
   - Placed charts are stretched by less than a texel on each axis, so both ends are in the center of a texel. The first and last texels are half covered and baked, instead of only filled by Dilate. Charts that would need pixels of other ones for this keep their size and are centered in the footprint
 - The packing scale is printed next to the coverage. Coverage includes the margins, so it can't be used to compare Collapse Charts
+- Fixed Dilate filling texels from the wrong chart. An empty texel next to two charts was filled from the one with the higher coverage, but at corners the other one can be the one that reads it, so light from a different chart leaked in. Now the triangles of the texel are tested against the filter footprint of the empty one, and a chart that doesn't read it is only used if no other does. Also applies to shadowmasks
 - Fixed large charts reading texels of other charts in lightmaps up to 8k. The tolerance of the triangle and texel overlap test in the UV packer was `1e-5` of the triangle size, enough to miss texels with a filtering weight of over 1% on charts that are thousands of texels wide. It's `1e-6` now
 
 # v0.18.0
