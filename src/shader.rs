@@ -12,6 +12,9 @@ pub enum ShaderName {
     AdjustSamples,
     AdjustProbes,
     ShadowMask,
+    DenoisePrepare,
+    DenoiseFilter,
+    DenoiseSmooth,
 }
 
 pub fn load_shader_bytes(name: ShaderName, hardware_rt: bool) -> Vec<u32> {
@@ -36,6 +39,9 @@ pub fn load_shader_bytes(name: ShaderName, hardware_rt: bool) -> Vec<u32> {
         ShaderName::BakeDirectLight => shader_bytes!("bake_direct_light"),
         ShaderName::BakeDirectEmission => shader_bytes!("bake_direct_emission"),
         ShaderName::ShadowMask => shader_bytes!("bake_shadowmask"),
+        ShaderName::DenoisePrepare => shader_bytes!("denoise_prepare"),
+        ShaderName::DenoiseFilter => shader_bytes!("denoise_filter"),
+        ShaderName::DenoiseSmooth => shader_bytes!("denoise_smooth"),
     };
 
     let aligned = bytes
@@ -473,6 +479,7 @@ pub fn update_compute_shader(
 }
 
 #[repr(C, align(16))]
+#[derive(Clone, Copy)]
 pub struct RayTracingData {
     pub indices: vk::DeviceAddress,
     pub vertices: vk::DeviceAddress,

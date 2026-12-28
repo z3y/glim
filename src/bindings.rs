@@ -81,6 +81,17 @@ pub enum LightmapMode {
     CombinedSH = 3,
 }
 
+impl LightmapMode {
+    /// Vectors that are stored for each texel in addition to the diffuse light
+    pub fn directional_count(self) -> usize {
+        match self {
+            LightmapMode::NonDirectional => 0,
+            LightmapMode::DominantDirection => 1,
+            LightmapMode::CombinedSH => 2,
+        }
+    }
+}
+
 /// The formula shaders use to get the diffuse light from Mono SH, only used with LightmapMode::CombinedSH
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -189,6 +200,14 @@ pub extern "C" fn app_next_log(ty: *mut LogType, buffer: *mut u8, capacity: u32)
     length as i32
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Denoiser {
+    Off = 0,
+    Oidn = 1,
+    Glim = 2,
+}
+
 #[repr(C)]
 #[derive(Clone, Debug)]
 pub struct LightmapSettings {
@@ -196,7 +215,7 @@ pub struct LightmapSettings {
     pub height: u32,
 
     pub dilate: bool,
-    pub denoise: bool,
+    pub denoiser: Denoiser,
     pub fix_seams: bool,
 
     pub discard: bool,

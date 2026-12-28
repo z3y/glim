@@ -114,7 +114,7 @@ mod tests {
             let settings = LightmapSettings {
                 width: resolution as u32,
                 height: resolution as u32,
-                denoise: false,
+                denoiser: Denoiser::Off,
                 dilate: false,
                 fix_seams: false,
                 discard: false,
@@ -621,6 +621,95 @@ mod tests {
         }
     }
 
+    /// With few samples the denoised result still has to be the exact lighting, up to the edges of the receiver and
+    /// without anything from the emitter next to it in the lightmap. The largest error of a texel without a denoiser is
+    /// several times the tolerance.
+    fn lighting_denoiser(hardware_rt: bool) {
+        for (name, mode) in [
+            ("diffuse", LightmapMode::NonDirectional),
+            ("directional", LightmapMode::DominantDirection),
+            ("sh", LightmapMode::CombinedSH),
+        ] {
+            let mut direction = [[0.0f32; 3]; 2];
+            let mut average = [0.0; 2];
+            let mut roughness = [0.0; 2];
+            for (i, denoiser) in [Denoiser::Off, Denoiser::Glim].into_iter().enumerate() {
+                let mut scene = TestScene::new(128, hardware_rt);
+                scene.config.lightmap_mode = mode;
+                scene.config.direct_emission_samples = 16;
+                scene.config.preview_settings.denoiser = denoiser;
+                let receiver = floor(&mut scene, 64);
+                let material = Material {
+                    emission: Vec3::ONE,
+                    ..DIFFUSE
+                };
+                let emitter = ceiling_quad(&mut scene, 0.7, vec2(1.0, 0.6), material);
+                let path = scene.output_path("lighting_denoiser");
+                let baked = scene.bake("lighting_denoiser");
+
+                let noise = if denoiser == Denoiser::Off { 1.0 } else { 0.1 };
+                // the file has L0 instead of the diffuse light for combined SH
+                if mode != LightmapMode::CombinedSH {
+                    let what = format!("{name} {denoiser:?}");
+                    assert_quad(&what, &baked, &receiver, noise, |p| {
+                        quad_light(p, FLOOR_NORMAL, &emitter, |_| true)
+                    });
+                }
+
+                average[i] = baked.average(receiver.cell);
+                for y in 0..receiver.cell.size {
+                    for x in 1..receiver.cell.size - 1 {
+                        let texel = |x| baked.texel(receiver.cell, x, y);
+                        roughness[i] += (texel(x - 1) + texel(x + 1) - 2.0 * texel(x)).abs();
+                    }
+                }
+
+                if mode == LightmapMode::NonDirectional {
+                    continue;
+                }
+                let image = image::open(format!("{path}/Lightmap-0_Directional.tga")).unwrap();
+                let texels: Vec<[f32; 3]> = image.to_rgb32f().pixels().map(|p| p.0).collect();
+                for texel in &texels {
+                    for channel in 0..3 {
+                        direction[i][channel] += texel[channel] / texels.len() as f32;
+                    }
+                }
+            }
+            assert_near(name, average[1], average[0], average[0] * 0.005);
+            println!("{name}: roughness {roughness:?}");
+            assert!(roughness[1] < roughness[0] * 0.2);
+            // the directional part uses the same weights, on average nothing changes
+            for channel in 0..3 {
+                let expected = direction[0][channel];
+                assert_near(name, direction[1][channel], expected, 0.01);
+            }
+        }
+    }
+
+    /// A single sample can't be split into halves and is copied, like the texels of groups with another denoiser
+    fn lighting_denoiser_copy(hardware_rt: bool) {
+        let mut results = Vec::new();
+        for denoiser in [Denoiser::Off, Denoiser::Glim] {
+            let mut scene = TestScene::new(64, hardware_rt);
+            scene.config.direct_emission_samples = 1;
+            scene.config.direct_light_samples = 1;
+            scene.config.indirect_samples = 1;
+            scene.config.bounce_count = 2;
+            scene.config.indirect_intensity = 1.5;
+            scene.config.preview_settings.denoiser = denoiser;
+            floor(&mut scene, 32);
+            let material = Material {
+                emission: Vec3::ONE,
+                ..DIFFUSE
+            };
+            ceiling_quad(&mut scene, 0.7, vec2(1.0, 0.6), material);
+            results.push(scene.bake("lighting_denoiser_copy").diffuse);
+        }
+        for (off, glim) in results[0].iter().zip(&results[1]) {
+            assert!((off[1] - glim[1]).abs() <= off[1] * 0.002, "{off:?} {glim:?}");
+        }
+    }
+
     /// The light tree and rays that hit the surface have to agree on how much a transparent surface emits
     fn lighting_transparent_emission(hardware_rt: bool) {
         for light_tree in [false, true] {
@@ -1077,6 +1166,8 @@ mod tests {
         lighting_unity_rows,
         lighting_lights,
         lighting_emission,
+        lighting_denoiser,
+        lighting_denoiser_copy,
         lighting_transparent_emission,
         lighting_blocked_dim_emission,
         lighting_transmittance,
@@ -1237,6 +1328,374 @@ mod tests {
             }
         }
         scene
+    }
+
+    /// Rectangle with square texels, unlike `quad`
+    struct Chart {
+        origin: Vec3,
+        u: Vec3,
+        v: Vec3,
+        material: Material,
+    }
+
+    /// Fills rows from the tallest chart down, with a texel between all of them
+    fn add_charts(scene: &mut TestScene, charts: &mut Vec<Chart>, density: f32) {
+        for chart in charts.iter_mut() {
+            // same rectangle and side, the longest edge is horizontal
+            if chart.v.length() > chart.u.length() {
+                chart.origin += chart.u;
+                (chart.u, chart.v) = (chart.v, -chart.u);
+            }
+        }
+        charts.sort_by(|a, b| b.v.length().total_cmp(&a.v.length()));
+        for chart in charts {
+            add_chart(scene, chart, density);
+        }
+        scene.shelf = Cell {
+            x: 0,
+            y: scene.shelf.y + scene.shelf.size + 1,
+            size: 0,
+        };
+    }
+
+    fn add_chart(scene: &mut TestScene, chart: &Chart, density: f32) {
+        let &Chart {
+            origin,
+            u,
+            v,
+            material,
+        } = chart;
+        let width = ((u.length() * density).round() as usize).max(1);
+        let height = ((v.length() * density).round() as usize).max(1);
+        let shelf = &mut scene.shelf;
+        if shelf.x + width > scene.resolution {
+            shelf.x = 0;
+            shelf.y += shelf.size + 1;
+            shelf.size = 0;
+        }
+        shelf.size = shelf.size.max(height);
+        let (x, y) = (shelf.x, shelf.y);
+        shelf.x += width + 1;
+        assert!(y + height <= scene.resolution, "lightmap is full");
+
+        let albedo = (material.albedo * 255.0).round() as u8;
+        let e = material.emission;
+        let emission = encode_r11g11b10(e.x, e.y, e.z);
+        for row in y..y + height {
+            for column in x..x + width {
+                let index = (row * scene.resolution + column) * 4;
+                scene.albedo[index..index + 4].copy_from_slice(&[albedo, albedo, albedo, 255]);
+                scene.emission[index..index + 4].copy_from_slice(&emission);
+            }
+        }
+
+        let base = scene.positions.len() as u32;
+        let start = scene.indices.len();
+        for uv in [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y] {
+            scene.positions.push(origin + u * uv.x + v * uv.y);
+            scene.normals.push(u.cross(v).normalize());
+            let texel = vec2(x as f32, y as f32) + uv * vec2(width as f32, height as f32);
+            scene.uvs.push(texel / scene.resolution as f32);
+        }
+        scene
+            .indices
+            .extend([0, 1, 2, 0, 2, 3].map(|index| base + index));
+        scene.add_material(start, &material);
+    }
+
+    fn chart(charts: &mut Vec<Chart>, origin: Vec3, u: Vec3, v: Vec3, material: Material) {
+        charts.push(Chart {
+            origin,
+            u,
+            v,
+            material,
+        });
+    }
+
+    /// All sides face outside
+    fn block(charts: &mut Vec<Chart>, min: Vec3, max: Vec3, material: Material) {
+        let d = max - min;
+        let (x, y, z) = (Vec3::X * d.x, Vec3::Y * d.y, Vec3::Z * d.z);
+        chart(charts, min, y, x, material);
+        chart(charts, min + z, x, y, material);
+        chart(charts, min, z, y, material);
+        chart(charts, min + x, y, z, material);
+        chart(charts, min, x, z, material);
+        chart(charts, min + y, z, x, material);
+    }
+
+    /// Two rooms with a door between them. The first one has windows for the sun and the sky, a small lamp and
+    /// furniture, the second one only gets indirect light. Made for the denoiser: contact shadows, thin shelves,
+    /// charts of a few texels, curved surfaces and soft gradients on large walls.
+    fn interior_scene(hardware_rt: bool, samples: [u32; 3]) -> TestScene {
+        let mut scene = TestScene::new(1024, hardware_rt);
+        let config = &mut scene.config;
+        config.vulkan_validation_layers = false;
+        config.direct_light_samples = samples[0];
+        config.direct_emission_samples = samples[1];
+        config.indirect_samples = samples[2];
+        config.probe_samples = 0;
+        config.bounce_count = 4;
+        scene.sky = vec3(0.8, 1.1, 1.6);
+
+        const DENSITY: f32 = 40.0;
+        const HEIGHT: f32 = 3.0;
+        const THICKNESS: f32 = 0.2;
+        let white = Material {
+            albedo: 0.75,
+            ..DIFFUSE
+        };
+        let wood = Material {
+            albedo: 0.4,
+            ..DIFFUSE
+        };
+        let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+        let mut charts = Vec::new();
+
+        // floor and ceiling of both rooms
+        chart(&mut charts, Vec3::ZERO, z * 6.0, x * 6.0, wood);
+        chart(&mut charts, y * HEIGHT, x * 6.0, z * 6.0, white);
+        chart(&mut charts, x * 6.2, z * 6.0, x * 4.0, wood);
+        chart(&mut charts, vec3(6.2, HEIGHT, 0.0), x * 4.0, z * 6.0, white);
+        // walls between the rooms, around the door
+        let wall = |charts: &mut Vec<Chart>, min: Vec3, max: Vec3| block(charts, min, max, white);
+        wall(&mut charts, x * 6.0, vec3(6.0 + THICKNESS, HEIGHT, 3.5));
+        wall(&mut charts, vec3(6.0, 0.0, 4.5), vec3(6.0 + THICKNESS, HEIGHT, 6.0));
+        // around the windows
+        wall(&mut charts, x * -THICKNESS, vec3(0.0, 0.9, 6.0));
+        wall(&mut charts, vec3(-THICKNESS, 2.4, 0.0), vec3(0.0, HEIGHT, 6.0));
+        for (start, end) in [(0.0, 1.0), (2.2, 3.4), (4.6, 6.0)] {
+            wall(&mut charts, vec3(-THICKNESS, 0.9, start), vec3(0.0, 2.4, end));
+        }
+        // the rest of the walls
+        chart(&mut charts, Vec3::ZERO, x * 6.0, y * HEIGHT, white);
+        chart(&mut charts, z * 6.0, y * HEIGHT, x * 6.0, white);
+        chart(&mut charts, x * 6.2, x * 4.0, y * HEIGHT, white);
+        chart(&mut charts, vec3(6.2, 0.0, 6.0), y * HEIGHT, x * 4.0, white);
+        chart(&mut charts, x * 10.2, z * 6.0, y * HEIGHT, white);
+
+        // tables
+        for (corner, size) in [
+            (vec3(1.6, 0.0, 2.0), vec3(1.6, 0.75, 0.9)),
+            (vec3(7.6, 0.0, 1.0), vec3(1.4, 0.6, 1.4)),
+        ] {
+            let top = corner + size;
+            block(&mut charts, vec3(corner.x, top.y - 0.06, corner.z), top, wood);
+            for leg in [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE] {
+                let min = corner + vec3(leg.x * (size.x - 0.08), 0.0, leg.y * (size.z - 0.08));
+                block(&mut charts, min, min + vec3(0.08, size.y - 0.06, 0.08), wood);
+            }
+        }
+        // shelf
+        for i in 0..5 {
+            let min = vec3(3.6, 0.1 + i as f32 * 0.45, 0.02);
+            block(&mut charts, min, min + vec3(1.8, 0.04, 0.35), wood);
+        }
+        for i in 0..2 {
+            let min = vec3(3.56 + i as f32 * 1.84, 0.0, 0.02);
+            block(&mut charts, min, min + vec3(0.04, 2.1, 0.35), wood);
+        }
+        let mut random = Random(0x2545F491);
+        for i in 0..28 {
+            let size = vec3(0.06, random.range(0.15, 0.33), random.range(0.15, 0.28));
+            let min = vec3(
+                3.65 + (i % 7) as f32 * 0.24 + random.range(0.0, 0.1),
+                0.142 + (i / 7) as f32 * 0.45,
+                0.03,
+            );
+            block(&mut charts, min, min + size, white);
+        }
+        // boxes on the floor
+        for (corner, size) in [
+            (vec3(4.6, 0.0, 4.6), 0.9),
+            (vec3(4.8, 0.9, 4.9), 0.45),
+            (vec3(9.0, 0.0, 4.4), 0.8),
+            (vec3(6.6, 0.0, 5.2), 0.5),
+        ] {
+            block(&mut charts, corner, corner + size, white);
+        }
+
+        // lamp on the table
+        let lamp = Material {
+            emission: vec3(30.0, 22.0, 12.0),
+            ..white
+        };
+        block(&mut charts, vec3(2.8, 1.05, 2.2), vec3(2.88, 1.13, 2.28), lamp);
+        add_charts(&mut scene, &mut charts, DENSITY);
+
+        for (center, radius) in [
+            (vec3(2.1, 0.75 + 0.2, 2.4), 0.2),
+            (vec3(3.4, 0.4, 4.2), 0.4),
+            (vec3(8.2, 0.6 + 0.25, 1.6), 0.25),
+            (vec3(7.8, 0.35, 3.6), 0.35),
+        ] {
+            scene.sphere(center, radius, 24, 64, white);
+        }
+
+        // the sun, and a ceiling light of the second room
+        scene.lights.push(Light {
+            ty: LightType::Directional,
+            direction: vec3(0.75, -0.55, -0.25).normalize(),
+            up: Vec3::Y,
+            range: 100.0,
+            color: vec3(6.0, 5.4, 4.6),
+            shadow_radius_or_angle: 0.02,
+            ..Default::default()
+        });
+        scene.lights.push(Light {
+            ty: LightType::Area,
+            position: vec3(9.4, 2.9, 5.0),
+            direction: Vec3::NEG_Y,
+            up: Vec3::Z,
+            range: 20.0,
+            color: vec3(1.0, 1.2, 1.5),
+            area_or_cookie_size: vec2(0.5, 0.15),
+            ..Default::default()
+        });
+        scene
+    }
+
+    /// Relative error of all texels in percent, for each one and for the average of the 9x9 texels around it.
+    /// The second one is from blotches and lost detail, noise mostly averages out.
+    fn denoise_error(diffuse: &[[f32; 3]], reference: &[[f32; 3]], resolution: usize) -> (f32, f32) {
+        const RADIUS: usize = 4;
+        let green = |values: &[[f32; 3]], i: usize| values[i][1];
+
+        let mut sum = 0.0;
+        let mut count = 0;
+        for i in 0..reference.len() {
+            sum += green(reference, i);
+            count += (green(reference, i) > 0.0) as usize;
+        }
+        // very dark texels would have a large error that isn't visible
+        let dark = sum / count as f32 * 0.05;
+
+        let mut errors = vec![0.0f32; reference.len()];
+        for i in 0..reference.len() {
+            let expected = green(reference, i);
+            if expected > 0.0 {
+                let error = (green(diffuse, i) - expected) / (expected + dark);
+                errors[i] = error.clamp(-1.0, 1.0);
+            }
+        }
+
+        let mut texel_error = 0.0f64;
+        let mut low_error = 0.0f64;
+        for y in 0..resolution {
+            for x in 0..resolution {
+                let i = y * resolution + x;
+                if green(reference, i) <= 0.0 {
+                    continue;
+                }
+                let mut sum = 0.0;
+                let mut weight = 0.0;
+                for v in y.saturating_sub(RADIUS)..(y + RADIUS + 1).min(resolution) {
+                    for u in x.saturating_sub(RADIUS)..(x + RADIUS + 1).min(resolution) {
+                        let j = v * resolution + u;
+                        if green(reference, j) > 0.0 {
+                            sum += errors[j];
+                            weight += 1.0;
+                        }
+                    }
+                }
+                texel_error += (errors[i] as f64).powi(2);
+                low_error += (sum as f64 / weight).powi(2);
+            }
+        }
+        let percent = |sum: f64| ((sum / count as f64).sqrt() * 100.0) as f32;
+        (percent(texel_error), percent(low_error))
+    }
+
+    /// Unevenness that isn't in the reference, in percent. Only counts parts without any detail in the reference, where
+    /// even small differences are visible: the first one is between neighboring texels, the second one between 5x5
+    /// averages 5 texels apart.
+    fn unevenness(diffuse: &[[f32; 3]], reference: &[[f32; 3]], resolution: usize) -> (f32, f32) {
+        let mut sum = 0.0;
+        for texel in reference {
+            sum += texel[1];
+        }
+        let dark = sum / reference.len() as f32 * 0.05;
+
+        let mut results = [0.0f32; 2];
+        for (result, radius, step) in [(0, 0usize, 1usize), (1, 2, 5)] {
+            let extent = radius + step;
+            let texels = ((radius * 2 + 1) * (radius * 2 + 1)) as f32;
+            let mut sum = 0.0f64;
+            let mut count = 0;
+            for y in extent..resolution - extent {
+                'texels: for x in extent..resolution - extent {
+                    let mut average = [[0.0f32; 3]; 2];
+                    for (i, offset) in [(0, 0), (1, step), (2, step * 2)] {
+                        for v in y - radius..=y + radius {
+                            for u in x + offset - step - radius..=x + offset - step + radius {
+                                let texel = v * resolution + u;
+                                if reference[texel][1] <= 0.0 {
+                                    continue 'texels;
+                                }
+                                average[0][i] += diffuse[texel][1];
+                                average[1][i] += reference[texel][1];
+                            }
+                        }
+                    }
+                    let bend = |v: [f32; 3]| (v[0] + v[2] - 2.0 * v[1]) / (average[1][1] + dark * texels);
+                    // the reference has a bit of noise too
+                    if bend(average[1]).abs() < 0.01 {
+                        sum += (bend(average[0]) - bend(average[1])).abs() as f64;
+                        count += 1;
+                    }
+                }
+            }
+            results[result] = (sum / count as f64 * 100.0) as f32;
+        }
+        (results[0], results[1])
+    }
+
+    fn save_png(path: &str, pixels: &[[f32; 3]], resolution: usize, exposure: f32) {
+        let mut bytes = Vec::with_capacity(pixels.len() * 3);
+        for pixel in pixels {
+            for value in pixel {
+                let value = (value * exposure).max(0.0);
+                let mapped = (value / (1.0 + value * 0.3)).min(1.0).powf(1.0 / 2.2);
+                bytes.push((mapped * 255.0 + 0.5) as u8);
+            }
+        }
+        let size = resolution as u32;
+        image::save_buffer(path, &bytes, size, size, image::ColorType::Rgb8).unwrap();
+    }
+
+    const DENOISE_REFERENCE: &str = "temp/denoise_reference.exr";
+
+    /// Error of the denoisers compared with the result of bench_denoise_reference, and an image of each one in temp
+    #[test]
+    #[ignore]
+    fn bench_denoise() {
+        let reference = load_exr(DENOISE_REFERENCE);
+        let average = average(reference.as_flattened()) as f32;
+        for (name, samples) in [("default", [64, 512, 512]), ("high", [256, 2048, 2048])] {
+            for denoiser in [Denoiser::Off, Denoiser::Oidn, Denoiser::Glim] {
+                let mut scene = interior_scene(true, samples);
+                scene.config.preview_settings.denoiser = denoiser;
+                scene.config.preview_settings.dilate = true;
+                let resolution = scene.resolution;
+                let baked = scene.bake("denoise");
+                let (error, low_error) = denoise_error(&baked.diffuse, &reference, resolution);
+                let (fine, coarse) = unevenness(&baked.diffuse, &reference, resolution);
+                println!(
+                    "RESULT {name} {denoiser:?}: error {error:.3}% low frequency {low_error:.3}% unevenness {fine:.3}% {coarse:.3}%"
+                );
+                let path = format!("temp/denoise_{name}_{denoiser:?}.png");
+                save_png(&path, &baked.diffuse, resolution, 0.35 / average);
+            }
+        }
+        save_png("temp/denoise_reference.png", &reference, 1024, 0.35 / average);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_denoise_reference() {
+        interior_scene(true, [8192, 65536, 65536]).bake("denoise_reference");
+        let path = "temp/denoise_reference_hw/Lightmap-0_Diffuse.exr";
+        std::fs::copy(path, DENOISE_REFERENCE).unwrap();
     }
 
     const REFERENCE: &str = "temp/bench_reference.exr";

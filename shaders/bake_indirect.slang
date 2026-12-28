@@ -14,12 +14,17 @@ struct PushConstants
     uint maxSamples;
     uint bounceIndex;
 
-    float *bounceBuffer;
-    uint2 *compaction;
+    float *previousBounce;
+    float *currentBounce;
 
+    uint2 *compaction;
     LightmapInfo *lightmapsInfo;
-    float *lightmap;
     uint2 *texelTriangles;
+
+    // Gets the result after the last sample. Null if it's denoised first.
+    float *lightmap;
+    // The directional part is always added here, after the diffuse of all texels
+    float *directional;
 };
 
 [shader("compute")]
@@ -61,23 +66,11 @@ void main(uint3 threadID: SV_DispatchThreadID)
     float4 dominantDirection = 0.0;
     SHProbeL2 sh = SHProbeL2::zero();
 
-    uint currentOffset;
-    uint previousOffset;
-    if (Push.bounceIndex % 2 == 0)
-    {
-        currentOffset = Push.compactedCount;
-        previousOffset = 0;
-    }
-    else
-    {
-        currentOffset = 0;
-        previousOffset = Push.compactedCount;
-    }
-
     float ao = 1.0;
     float aoRadius = AO_RANGE;
 
-    float *bounceBuffer = Push.bounceBuffer;
+    float *previousBounce = Push.previousBounce;
+    float *currentBounce = Push.currentBounce;
 
     Hit bounceHit;
     if (IsAboveSurface(ray.D, geometricNormalWS) && TraceRay(ray, bounceHit))
@@ -98,9 +91,9 @@ void main(uint3 threadID: SV_DispatchThreadID)
         uint compactIndex = GetCompactedIndex(surface.coords, surface.lightmapGroup, bounceHit.frontFace);
         if (compactIndex != uint::maxValue)
         {
-            float3 previousDiffuse = float3(bounceBuffer[(previousOffset + compactIndex) * 3 + 0],
-                                            bounceBuffer[(previousOffset + compactIndex) * 3 + 1],
-                                            bounceBuffer[(previousOffset + compactIndex) * 3 + 2]);
+            float3 previousDiffuse = float3(previousBounce[compactIndex * 3 + 0],
+                                            previousBounce[compactIndex * 3 + 1],
+                                            previousBounce[compactIndex * 3 + 2]);
 
             if (all(isfinite(previousDiffuse)))
             {
@@ -125,23 +118,23 @@ void main(uint3 threadID: SV_DispatchThreadID)
     ValidateSampleColor(color);
 
     float4 previous = float4(
-        bounceBuffer[(currentOffset + index) * 3 + 0],
-        bounceBuffer[(currentOffset + index) * 3 + 1],
-        bounceBuffer[(currentOffset + index) * 3 + 2],
+        currentBounce[index * 3 + 0],
+        currentBounce[index * 3 + 1],
+        currentBounce[index * 3 + 2],
         1.0);
 
     AccumulateColor(previous, sampleIndex, color);
-    bounceBuffer[(currentOffset + index) * 3 + 0] = previous.r;
-    bounceBuffer[(currentOffset + index) * 3 + 1] = previous.g;
-    bounceBuffer[(currentOffset + index) * 3 + 2] = previous.b;
+    currentBounce[index * 3 + 0] = previous.r;
+    currentBounce[index * 3 + 1] = previous.g;
+    currentBounce[index * 3 + 2] = previous.b;
 
     float *lightmap = Push.lightmap;
 
-    AddDirectional(lightmap, index, Push.compactedCount, sh, dominantDirection.xyz, sampleScale);
+    AddDirectional(Push.directional, index, Push.compactedCount, sh, dominantDirection.xyz, sampleScale);
 
     bool last = Push.sampleIndex == (Push.maxSamples - 1);
     [branch]
-    if (last)
+    if (last && lightmap != nullptr)
     {
         previous.rgb *= INDIRECT_INTENSITY;
 

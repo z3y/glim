@@ -23,7 +23,7 @@ mod tests {
     const LIGHT_PROBE_SAMPLES: u32 = 4096;
     const BOUNCE_COUNT: u32 = 5;
 
-    const DENOISE: bool = false;
+    const DENOISER: Denoiser = Denoiser::Off;
     const DILATE: bool = true;
     const FIX_SEAMS: bool = false;
 
@@ -48,7 +48,7 @@ mod tests {
         let preview_settings = LightmapSettings {
             width: 1024,
             height: 1024,
-            denoise: false,
+            denoiser: Denoiser::Off,
             dilate: false,
             fix_seams: false,
             discard: false,
@@ -300,7 +300,7 @@ mod tests {
         let settings = LightmapSettings {
             width: w,
             height: h,
-            denoise: DENOISE,
+            denoiser: DENOISER,
             dilate: DILATE,
             fix_seams: FIX_SEAMS,
             discard: false,
@@ -606,7 +606,7 @@ mod tests {
             LightmapSettings {
                 width: 16,
                 height: 16,
-                denoise: false,
+                denoiser: Denoiser::Off,
                 dilate: false,
                 fix_seams: false,
                 discard: false,

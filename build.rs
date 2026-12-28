@@ -60,6 +60,21 @@ fn main() {
         dst: "bake_shadowmask.spv".into(),
     });
 
+    shaders.push(Shader {
+        src: "denoise_prepare.slang".into(),
+        dst: "denoise_prepare.spv".into(),
+    });
+
+    shaders.push(Shader {
+        src: "denoise_filter.slang".into(),
+        dst: "denoise_filter.spv".into(),
+    });
+
+    shaders.push(Shader {
+        src: "denoise_smooth.slang".into(),
+        dst: "denoise_smooth.spv".into(),
+    });
+
     for shader in shaders {
         let shader_path = shader_dir.join(shader.src);
         let dst = Path::new(&shader.dst);

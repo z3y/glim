@@ -26,7 +26,7 @@ https://z3y.github.io/glim
 - [Semi-transparent shadows and Transmission](https://z3y.github.io/glim/additional-renderer-settings.html#transmission) for alpha blended materials
 - Alpha tested (Cutout) materials
 - [UV Packing](https://z3y.github.io/glim/lightmap-groups.html#packing-type) with split charts mode
-- Open Image Denoise 2.0
+- Open Image Denoise 2.0 or a built-in GPU [denoiser](https://z3y.github.io/glim/lightmap-groups.html#denoiser)
 - [Seam Stitching](https://z3y.github.io/glim/lightmap-groups.html#post-processing) with a least squares solver
 - L2 SH Light Probe Baking
 - [VRC Light Volumes](https://github.com/REDSIM/VRCLightVolumes)

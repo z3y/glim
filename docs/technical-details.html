@@ -21,6 +21,20 @@ Blue noise has its error concentrated at high frequencies, so neighbouring texel
 Disks are sampled with the concentric mapping (Shirley & Chiu), which keeps the Sobol strata intact where a polar mapping would stretch them.
 It's used for disc lights, soft shadow radius on point and spot lights, and cosine-weighted hemisphere sampling (Malley's method).
 
+## Denoiser
+
+This is the Glim [denoiser](lightmap-groups.html#denoiser), Open Image Denoise runs on the finished lightmap instead.
+
+Emission and sky, lights, area lights and every bounce are denoised one by one, before they are added together. The edge of a shadow is easy to tell apart from noise in its own term, but not after the noise of the first bounce is added to it.
+The samples of each term are split into two halves. The difference between them is the noise, so it doesn't have to be guessed.
+
+1. Non-local means compares the patches around two texels relative to their noise (Rousselle et al. 2012). The weights for one half are from the other one, otherwise outliers would find each other. The result is a linear fit of the light instead of an average, like in NFOR (Bitterli et al. 2016), which keeps gradients.
+2. The same again on the original samples, but the weights are from the result of the first pass. The local gradient is subtracted before comparing, otherwise only texels along a contour line would match.
+3. Two à-trous passes (Dammertz et al. 2010) over the result with a much lower tolerance, for the blotches that are left.
+
+Texels are only used if their world space position is where the surface of the current texel would continue, and their normals are similar. Neighboring charts, back faces and other objects are never mixed.
+It runs directly on the compacted texels, the directional part is filtered with the weights of the second pass.
+
 ## BVH
 
 With hardware ray tracing off or unsupported, rays are traced with a compressed wide BVH ([CWBVH](https://research.nvidia.com/publication/2017-07_efficient-incoherent-ray-traversal-gpus-through-compressed-wide-bvhs), Ylitie et al. 2017):

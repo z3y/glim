@@ -12,6 +12,7 @@ use std::time::Duration;
 use crate::bindings::*;
 use crate::buffer::Buffer;
 use crate::camera::InitializePreviewPushConstants;
+use crate::denoiser::{GlimDenoiser, half_samples};
 use crate::job::JobShared;
 use crate::lights::LightType;
 use crate::mesh::GEOMETRIES_VARIANTS;
@@ -52,6 +53,7 @@ mod camera;
 mod compute_shader;
 mod conservative_mesh;
 mod cwbvh;
+mod denoiser;
 mod job;
 mod light_probes;
 mod light_tree;
@@ -1848,11 +1850,44 @@ fn init_samples(app: &Glim, visibility_count: usize) {
     shader.destroy(&app.vk);
 }
 
+/// Where the samples of a lighting term go
+struct BakeTarget<'a> {
+    /// Same layout as the lightmap
+    address: vk::DeviceAddress,
+    denoiser: Option<&'a GlimDenoiser>,
+}
+
+impl BakeTarget<'_> {
+    fn begin(&self, vk: &VulkanContext) {
+        if let Some(denoiser) = self.denoiser {
+            denoiser.begin(vk);
+        }
+    }
+
+    fn sample_finished(&self, vk: &VulkanContext, sample_index: u32, samples: u32) {
+        if let Some(denoiser) = self.denoiser
+            && sample_index + 1 == half_samples(samples)
+        {
+            denoiser.split(vk);
+        }
+    }
+
+    /// The denoised samples are added to the lightmap, without a denoiser they are already there
+    fn finish(&self, app: &mut Glim, samples: u32, average: bool, scale: f32) {
+        if let Some(denoiser) = self.denoiser {
+            let start = Instant::now();
+            denoiser.denoise(app, samples, average, scale);
+            let elapsed = start.elapsed().as_secs_f32();
+            app.benchmarks.push(("Denoise", elapsed));
+        }
+    }
+}
+
 fn bake_direct_emission(
     app: &mut Glim,
     texels_count: usize,
     texel_triangles: &Buffer,
-    lightmap: &Buffer,
+    target: &BakeTarget,
 ) {
     if app.job.is_cancelled() {
         return;
@@ -1908,7 +1943,7 @@ fn bake_direct_emission(
         sample_index: 0,
         max_samples: app.config.direct_emission_samples,
         pad0: 0,
-        lightmap: lightmap.gpu_address,
+        lightmap: target.address,
         light_tree: app.light_tree_nodes.gpu_address,
         primitive_to_leaf: app.primitive_to_leaf.gpu_address,
         texel_triangles: texel_triangles.gpu_address,
@@ -1917,6 +1952,7 @@ fn bake_direct_emission(
     let groups_x = (texels_count as u32 + 63) / 64;
     let shader = &bake_direct_emission_shader;
 
+    target.begin(&app.vk);
     let start = Instant::now();
 
     for sample_index in 0..push.max_samples {
@@ -1952,10 +1988,12 @@ fn bake_direct_emission(
             vk.cmd_dispatch(cmd, groups_x, 1, 1);
         };
         app.vk.end_single_use_cmd(cmd);
+        target.sample_finished(&app.vk, sample_index, push.max_samples);
     }
 
     let elapsed = start.elapsed().as_secs_f32();
     app.benchmarks.push(("Direct Emission Bake", elapsed));
+    target.finish(app, push.max_samples, false, 1.0);
 
     bake_direct_emission_shader.destroy(&app.vk);
     drop(bake_direct_emission_shader);
@@ -1969,7 +2007,7 @@ fn bake_direct_lights(
     lights_count: usize,
     samples: u32,
     mixed: bool,
-    lightmap: &Buffer,
+    target: &BakeTarget,
 ) {
     if lights_count == 0 {
         return;
@@ -2025,7 +2063,7 @@ fn bake_direct_lights(
         sample_index: 0,
         max_samples: samples,
         mixed: mixed as u32,
-        lightmap: lightmap.gpu_address,
+        lightmap: target.address,
         texel_triangles: texel_triangles.gpu_address,
         lights: app.gpu_lights.gpu_address,
         lights_start: lights_start as u32,
@@ -2035,6 +2073,7 @@ fn bake_direct_lights(
     let groups_x = (texels_count as u32 + 63) / 64;
     let shader = &bake_direct_light_shader;
 
+    target.begin(&app.vk);
     let start = Instant::now();
 
     for sample_index in 0..samples {
@@ -2069,10 +2108,12 @@ fn bake_direct_lights(
             vk.cmd_dispatch(cmd, groups_x, 1, 1);
         };
         app.vk.end_single_use_cmd(cmd);
+        target.sample_finished(&app.vk, sample_index, samples);
     }
 
     let elapsed = start.elapsed().as_secs_f32();
     app.benchmarks.push(("Direct Lights Bake", elapsed));
+    target.finish(app, samples, false, 1.0);
 
     bake_direct_light_shader.destroy(&app.vk);
     drop(bake_direct_light_shader);
@@ -2087,6 +2128,7 @@ fn bake_indirect(
     mixed_count: usize,
     compaction_buffer: &Buffer,
     lightmaps_info: &Buffer,
+    denoiser: Option<&GlimDenoiser>,
 ) {
     if app.config.bounce_count == 0 {
         return;
@@ -2096,30 +2138,50 @@ fn bake_indirect(
         return;
     }
 
-    // 2 buffers to keep previous and next bounce diffuse
-    let indirect_texels_count = texels_count * 2;
+    // Diffuse of the previous and the next bounce, swapped after each one.
+    // The denoiser has its own, the samples can't be in the buffer that gets the denoised result.
+    let bounce_bytes = (size_of::<f32>() * 3 * texels_count) as u64;
+    let mut indirect_buffer = Buffer::null();
+    let bounce_buffers = match denoiser {
+        Some(denoiser) => {
+            denoiser.copy_bounce_input(&app.vk, lightmap);
+            [denoiser.bounce_input_address(), denoiser.samples_address()]
+        }
+        None => {
+            indirect_buffer = Buffer::empty(
+                &app.vk,
+                "Indirect Buffer".to_owned(),
+                bounce_bytes * 2,
+                vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS | vk::BufferUsageFlags::TRANSFER_DST,
+                vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            );
+            zero_buffer(&app.vk, &indirect_buffer);
 
-    let mut indirect_buffer = Buffer::empty(
-        &app.vk,
-        "Indirect Buffer".to_owned(),
-        (indirect_texels_count * size_of::<f32>() * 3) as u64,
-        vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS | vk::BufferUsageFlags::TRANSFER_DST,
-        vk::MemoryPropertyFlags::DEVICE_LOCAL,
-    );
-    zero_buffer(&app.vk, &indirect_buffer);
+            let cmd = app.vk.begin_single_use_cmd();
+            let region = vk::BufferCopy {
+                src_offset: 0,
+                dst_offset: 0,
+                size: bounce_bytes,
+            };
+            unsafe {
+                app.vk
+                    .device
+                    .cmd_copy_buffer(cmd, lightmap.buffer, indirect_buffer.buffer, &[region])
+            };
+            app.vk.end_single_use_cmd(cmd);
 
-    let cmd = app.vk.begin_single_use_cmd();
-    let region = vk::BufferCopy {
-        src_offset: 0,
-        dst_offset: 0,
-        size: (size_of::<f32>() * 3 * texels_count) as u64,
+            let address = indirect_buffer.gpu_address;
+            [address, address + bounce_bytes]
+        }
     };
-    unsafe {
-        app.vk
-            .device
-            .cmd_copy_buffer(cmd, lightmap.buffer, indirect_buffer.buffer, &[region])
+    // the directional part is the only one that's added for every sample
+    let target = BakeTarget {
+        address: match denoiser {
+            Some(denoiser) => denoiser.samples_address(),
+            None => lightmap.gpu_address,
+        },
+        denoiser,
     };
-    app.vk.end_single_use_cmd(cmd);
 
     Log::msg(&format!("Baking {} Mixed Lights", mixed_count));
     bake_direct_lights(
@@ -2130,7 +2192,11 @@ fn bake_indirect(
         mixed_count,
         app.config.direct_light_samples,
         true,
-        &indirect_buffer,
+        // not a part of the lightmap, and there is less noise than in the bounce itself
+        &BakeTarget {
+            address: bounce_buffers[0],
+            denoiser: None,
+        },
     );
 
     #[repr(C, align(16))]
@@ -2142,12 +2208,15 @@ fn bake_indirect(
         pub sample_count: u32,
         pub bounce_index: u32,
 
-        pub bounce_buffer: vk::DeviceAddress,
-        pub compaction: vk::DeviceAddress,
+        pub previous_bounce: vk::DeviceAddress,
+        pub current_bounce: vk::DeviceAddress,
 
+        pub compaction: vk::DeviceAddress,
         pub lightmaps_info: vk::DeviceAddress,
-        pub lightmap: vk::DeviceAddress,
         pub texel_triangles: vk::DeviceAddress,
+
+        pub lightmap: vk::DeviceAddress,
+        pub directional: vk::DeviceAddress,
     }
 
     let shader_bindings = ShaderBindings {
@@ -2180,11 +2249,16 @@ fn bake_indirect(
         sample_index: 0,
         sample_count: app.config.indirect_samples,
         bounce_index: 0,
-        bounce_buffer: indirect_buffer.gpu_address,
+        previous_bounce: bounce_buffers[0],
+        current_bounce: bounce_buffers[1],
         compaction: compaction_buffer.gpu_address,
         lightmaps_info: lightmaps_info.gpu_address,
-        lightmap: lightmap.gpu_address,
         texel_triangles: texel_triangles.gpu_address,
+        lightmap: match denoiser {
+            Some(_) => 0,
+            None => lightmap.gpu_address,
+        },
+        directional: target.address,
     };
 
     let bounce_samples: Vec<u32> = (0..app.config.bounce_count)
@@ -2193,16 +2267,22 @@ fn bake_indirect(
     let total_steps = bounce_samples.iter().sum::<u32>() as f32;
     let mut steps_done = 0u32;
 
-    let start = Instant::now();
+    let mut elapsed = 0.0;
 
     'bounces: for bounce_index in 0..app.config.bounce_count {
         let samples = bounce_samples[bounce_index as usize];
         push.bounce_index = bounce_index;
         push.sample_count = samples;
+        if denoiser.is_none() {
+            push.previous_bounce = bounce_buffers[bounce_index as usize % 2];
+            push.current_bounce = bounce_buffers[(bounce_index as usize + 1) % 2];
+        }
+        target.begin(&app.vk);
 
         let message = format!("Baking Bounce {} ({} samples)", bounce_index + 1, samples);
         Log::msg(&message);
 
+        let start = Instant::now();
         for sample_index in 0..samples {
             if app.job.is_cancelled() {
                 break 'bounces;
@@ -2237,14 +2317,20 @@ fn bake_indirect(
                 vk.cmd_dispatch(cmd, groups_x, 1, 1);
             };
             app.vk.end_single_use_cmd(cmd);
+            target.sample_finished(&app.vk, sample_index, samples);
         }
+        elapsed += start.elapsed().as_secs_f32();
+
+        let indirect_intensity = app.config.indirect_intensity;
+        target.finish(app, samples, true, indirect_intensity);
     }
 
-    let elapsed = start.elapsed().as_secs_f32();
     app.benchmarks.push(("Bounces Bake", elapsed));
 
     indirect_shader.destroy(&app.vk);
-    indirect_buffer.destroy(&app.vk);
+    if denoiser.is_none() {
+        indirect_buffer.destroy(&app.vk);
+    }
 }
 
 /// Later bounces carry less energy and are lower frequency, so each one after the first
@@ -2592,7 +2678,6 @@ fn render_lightmaps(app: &mut Glim) {
         vk::MemoryPropertyFlags::DEVICE_LOCAL,
     );
 
-    drop(compaction);
 
     let mut texel_triangles_buffer = Buffer::new(
         &app.vk,
@@ -2619,11 +2704,7 @@ fn render_lightmaps(app: &mut Glim) {
     );
     app.compacted_visibility = visibility_buffer;
 
-    let lightmap_texels_channels = match app.config.lightmap_mode {
-        LightmapMode::NonDirectional => 3,
-        LightmapMode::DominantDirection => 6,
-        LightmapMode::CombinedSH => 9,
-    };
+    let lightmap_texels_channels = 3 + 3 * app.config.lightmap_mode.directional_count();
 
     let mut lightmap_texels = Buffer::empty(
         &app.vk,
@@ -2638,12 +2719,25 @@ fn render_lightmaps(app: &mut Glim) {
 
     init_samples(app, texels.visibility.len());
 
-    bake_direct_emission(
+    let mut denoiser = GlimDenoiser::new(
         app,
         texels_count,
+        &compaction,
+        &compaction_buffer,
+        &lightmaps_info,
         &texel_triangles_buffer,
         &lightmap_texels,
     );
+    drop(compaction);
+    let target = BakeTarget {
+        address: match &denoiser {
+            Some(denoiser) => denoiser.samples_address(),
+            None => lightmap_texels.gpu_address,
+        },
+        denoiser: denoiser.as_ref(),
+    };
+
+    bake_direct_emission(app, texels_count, &texel_triangles_buffer, &target);
 
     let export_debug_textures = false;
 
@@ -2680,7 +2774,7 @@ fn render_lightmaps(app: &mut Glim) {
         count,
         app.config.direct_light_samples,
         false,
-        &lightmap_texels,
+        &target,
     );
 
     Log::msg(&format!("Baking {} Area Lights", area_count));
@@ -2692,7 +2786,7 @@ fn render_lightmaps(app: &mut Glim) {
         area_count,
         app.config.direct_emission_samples,
         false,
-        &lightmap_texels,
+        &target,
     );
 
     bake_indirect(
@@ -2704,7 +2798,11 @@ fn render_lightmaps(app: &mut Glim) {
         mixed_count,
         &compaction_buffer,
         &lightmaps_info,
+        denoiser.as_ref(),
     );
+    if let Some(denoiser) = denoiser.as_mut() {
+        denoiser.destroy(&app.vk);
+    }
 
     bake_light_probes(
         app,
@@ -2770,20 +2868,23 @@ fn render_lightmaps(app: &mut Glim) {
         )
     };
 
-    let oidn = Oidn::load();
-    let mut oidn = if oidn.is_err() {
-        let err = oidn.err();
-        match err {
-            Some(err) => {
+    let uses_oidn = app
+        .groups
+        .iter()
+        .any(|group| group.settings.denoiser == Denoiser::Oidn && !group.settings.discard);
+    let oidn = uses_oidn.then(Oidn::load);
+    let mut oidn = if let Some(Ok(oidn)) = oidn {
+        Some(oidn)
+    } else {
+        match oidn {
+            Some(Err(err)) => {
                 let message = "Failed to load Open Image Denoise";
                 Log::msg(&message);
                 Log::msg(&err.to_string());
             }
-            None => {}
+            _ => {}
         };
         None
-    } else {
-        Some(oidn.unwrap())
     };
 
     if let Some(oidn) = oidn.as_mut() {
@@ -2847,7 +2948,7 @@ fn render_lightmaps(app: &mut Glim) {
         const DILATE_FINAL: usize = 1;
         const BLOCK_FILL: bool = true;
 
-        if settings.denoise {
+        if settings.denoiser == Denoiser::Oidn {
             // fix denoiser artifacts on edges
             if settings.dilate {
                 dilate_texture(&mut buffer, &mut mask, resolution, DILATE_DENOISE);
@@ -2941,7 +3042,7 @@ fn render_lightmaps(app: &mut Glim) {
                 &group,
             );
 
-            if settings.denoise {
+            if settings.denoiser == Denoiser::Oidn {
                 // fix denoiser artifacts on edges
                 if settings.dilate {
                     dilate_texture(&mut buffer, &mut mask, resolution, DILATE_DENOISE);
@@ -3023,7 +3124,7 @@ fn render_lightmaps(app: &mut Glim) {
                 &group,
             );
 
-            if settings.denoise {
+            if settings.denoiser == Denoiser::Oidn {
                 // fix denoiser artifacts on edges
                 if settings.dilate {
                     dilate_texture(&mut buffer, &mut mask, resolution, DILATE_DENOISE);
