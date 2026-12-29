@@ -1106,8 +1106,9 @@ mod tests {
 
     /// The wall is thinner than a texel and only one side is lit, a texel can't mix both of them. An inverted wall is
     /// like the pockets of a thin mesh that goes through itself, the texels next to it are not inside of anything.
+    /// With double sided GI on only one side, rays that go through the wall still have to enter and leave it.
     fn lighting_leak_thin_wall(hardware_rt: bool) {
-        for inverted in [false, true] {
+        for (inverted, double_sided) in [(false, false), (true, false), (false, true)] {
             let mut scene = TestScene::new(128, hardware_rt);
             let cell = texel_floor(&mut scene, 32, 0.0, 1);
             let start = scene.indices.len();
@@ -1120,9 +1121,14 @@ mod tests {
                     *normal = -*normal;
                 }
             }
+            if double_sided {
+                // the side at the lowest x
+                let side = scene.materials.len() - 2;
+                scene.materials[side].backface_gi = true;
+            }
             scene.quad(vec3(9.7, 8.0, -9.0), Vec3::X * 50.0, Vec3::Z * 50.0, 4, DIFFUSE);
             sun_from_above(&mut scene);
-            let baked = scene.bake(&format!("lighting_leak_thin_wall_{inverted}"));
+            let baked = scene.bake(&format!("lighting_leak_thin_wall_{inverted}_{double_sided}"));
 
             let sun = baked.texel(cell, 0, 16);
             assert!(sun > 0.0);
@@ -1132,9 +1138,13 @@ mod tests {
                     if x == y {
                         continue;
                     }
+                    // double sided surfaces don't limit where in a texel the samples start, the wall cuts this one
+                    if double_sided && x == 9 {
+                        continue;
+                    }
                     let expected = if x < 10 { sun } else { 0.0 };
                     let value = baked.texel(cell, x, y);
-                    assert!((value - expected).abs() < sun * 0.01, "{inverted} {x} {y} is {value}");
+                    assert!((value - expected).abs() < sun * 0.01, "{inverted} {double_sided} {x} {y} is {value}");
                 }
             }
         }

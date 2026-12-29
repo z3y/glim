@@ -69,9 +69,16 @@ struct SamplePlane
     // False for surfaces that don't count for leaks: double sided GI, and the neighbors of the triangle on a flat surface
     bool IsObstacle(Hit hit)
     {
+        bool doubleSided;
+        return !IsNeighbor(hit, doubleSided) && !doubleSided;
+    }
+
+    bool IsNeighbor(Hit hit, out bool doubleSided)
+    {
         Surface surface = Surface::Get(hit.primitiveID, hit.bary, true);
+        doubleSided = surface.backfaceGI;
         float3 frontNg = frontFace ? Ng : -Ng;
-        return !surface.backfaceGI && dot(surface.Ng, frontNg) <= 0.999;
+        return dot(surface.Ng, frontNg) > 0.999;
     }
 
     bool IsBlocked(float3 from, float3 to)
@@ -96,6 +103,9 @@ struct SamplePlane
     // started inside of it or behind a wall. nearest is the distance to the first surface.
     // Thin meshes that go through themselves have small inverted pockets, which are left through a front face right after
     // the back face. Those are skipped, pocketSize is the largest one.
+    // Leaving through a double sided surface never means that the ray started inside, but an object can have both kinds of
+    // surfaces. They still have to count when entering it, otherwise the single sided back face on the other side looks
+    // like the ray never entered.
     bool StartsBehindBackface(float3 position, float3 direction, float rayLength, float pocketSize, out float nearest)
     {
         nearest = float ::maxValue;
@@ -124,9 +134,14 @@ struct SamplePlane
 
             travel += hit.t;
             // the step can still be too short, but a ray never hits a triangle twice
-            if (hit.primitiveID != lastPrimitive && IsObstacle(hit))
+            bool doubleSided;
+            if (hit.primitiveID != lastPrimitive && !IsNeighbor(hit, doubleSided) &&
+                (!doubleSided || (hit.frontFace ? entered >= 0 : entered > 0)))
             {
-                nearest = min(nearest, travel);
+                if (!doubleSided)
+                {
+                    nearest = min(nearest, travel);
+                }
                 // still outside after the largest pocket
                 if (entered < 0 && travel - leftAt > pocketSize)
                 {

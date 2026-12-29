@@ -35,6 +35,7 @@
 - Renamed the Leak Detection options in the inspector: Block Compression is now 4x4 Block, and Bilinear is Texel, since it follows Lightmap Filtering. The values and the names in code are the same
 - The packing scale is printed next to the coverage. Coverage includes the margins, so it can't be used to compare Collapse Charts
 - Fixed Dilate filling texels from the wrong chart. An empty texel next to two charts was filled from the one with the higher coverage, but at corners the other one can be the one that reads it, so light from a different chart leaked in. Now the triangles of the texel are tested against the filter footprint of the empty one, and a chart that doesn't read it is only used if no other does. Also applies to shadowmasks
+- Fixed Leak Detection moving visible texels next to objects that mix materials with and without double sided GI. Rays are followed through objects by counting the surfaces they enter and leave. Double sided ones were skipped completely, so a ray that entered through one and left through a single sided back face looked like it started inside. Entering through a double sided surface counts now, leaving through one still never means that the texel is inside
 - Fixed large charts reading texels of other charts in lightmaps up to 8k. The tolerance of the triangle and texel overlap test in the UV packer was `1e-5` of the triangle size, enough to miss texels with a filtering weight of over 1% on charts that are thousands of texels wide. It's `1e-6` now
 
 # v0.18.0
