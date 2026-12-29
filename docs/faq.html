@@ -55,10 +55,6 @@ Use [inspect the lightmap UVs](#debugging-inspect-the-lightmap-uvs-first) to che
 Without lightmap space, an object has no color for bounced light to pick up, so bake quality drops. Renderers set to Receive GI from Light Probes are skipped entirely.
 Use a [Discard](lightmap-groups.html#discard) group instead.
 
-## The lightmaps aren't denoised
-
-Check that [Denoise](lightmap-groups.html#denoiser) is enabled on the lightmap group.
-
 ## Glim asks to remove `!ftraceLightmaps`
 
 This hidden GameObject is created by Bakery. Bakery tries to set its own lightmaps, which conflicts with both Glim and Unity's lightmapper, so Glim asks to remove it.
