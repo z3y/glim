@@ -153,6 +153,7 @@ mod tests {
                 antialiasing: true,
                 leak_detection: LeakDetection::BlockCompression,
                 bicubic: false,
+                coherent_rays: true,
             };
 
             TestScene {
@@ -2251,6 +2252,42 @@ mod tests {
                 average(reference.as_flattened()),
                 average(&probes_reference)
             );
+        }
+    }
+
+    /// Timings and error with every mode of `BounceSample`. The modes take turns, so clocks and temperature affect all
+    /// of them the same way, and the first round is a warm up. `BENCH_SCENE` is hall or interior, `BENCH_ROUNDS`
+    /// defaults to 5. The error needs the results of bench_reference and bench_denoise_reference.
+    #[test]
+    #[ignore]
+    fn bench_coherent_rays() {
+        let scene_name = std::env::var("BENCH_SCENE").unwrap_or("hall".to_owned());
+        let rounds: u32 = std::env::var("BENCH_ROUNDS").map_or(5, |v| v.parse().unwrap());
+        let interior = scene_name == "interior";
+        let path = if interior { DENOISE_REFERENCE } else { REFERENCE };
+        let reference = std::path::Path::new(path)
+            .exists()
+            .then(|| load_exr(path));
+        for round in 0..=rounds {
+            for i in 0..6 {
+                let mode = (i + round) % 6;
+                crate::shader::COHERENT_RAYS.store(mode, std::sync::atomic::Ordering::Relaxed);
+                println!("bench_ray_modes: {scene_name} {round} mode{mode}");
+                let scene = if interior {
+                    interior_scene(true, [128, 256, 256])
+                } else {
+                    bench_scene(true, 1)
+                };
+                let baked = scene.bake("bench_coherent_rays");
+                let diffuse = baked.diffuse.as_flattened();
+                println!("average: {}", average(diffuse));
+                if let Some(reference) = &reference {
+                    println!("error: {}", error(diffuse, reference.as_flattened()));
+                    let (texel, blurred) =
+                        denoise_error(&baked.diffuse, reference, baked.resolution);
+                    println!("relative: {texel} {blurred}");
+                }
+            }
         }
     }
 

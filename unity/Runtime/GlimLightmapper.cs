@@ -192,6 +192,11 @@ Automatically applied to light volumes based on texel size."
 Automatically fallbacks to software CWBVH ray tracing when not avaliable.")]
         public bool hardwareRayTracing = true;
 
+        [Tooltip(
+@"Texels next to each other trace rays in similar directions at the same time, which is faster, especially with the software BVH (Hardware Ray Tracing off or not supported). Affects bounced light, emissive materials and the skybox in lightmaps.
+Every texel still uses evenly distributed directions, only their order changes. Not used with less than 32 samples, and it has no effect on light probes and the preview.")]
+        public bool coherentRays = false;
+
         [Tooltip("Play a sound when bake finishes or fails.")]
         public bool playBakeCompletionSound = false;
 

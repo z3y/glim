@@ -85,6 +85,7 @@ mod tests {
             antialiasing: true,
             leak_detection: LeakDetection::BlockCompression,
             bicubic: false,
+            coherent_rays: true,
         };
         config
     }

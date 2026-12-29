@@ -50,7 +50,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
     float4 dominantDirection = 0.0;
     SHProbeL2 sh = SHProbeL2::zero();
 
-    float2 xiBounce = SobolBurleySample2D(indexing.x, DIMENSION_BOUNCE, indexing.y, indexing.z);
+    float2 xiBounce = BounceSample(indexing, DIMENSION_BOUNCE, index, sampleIndex, sampleCount);
 
     Ray ray;
     ray.P = positionWS;

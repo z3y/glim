@@ -62,6 +62,8 @@ pub struct GlimConfig {
     pub leak_detection: LeakDetection,
     /// The lightmaps are sampled with bicubic instead of bilinear filtering
     pub bicubic: bool,
+    /// Texels trace rays with a similar direction at the same time, see `BounceSample` in sobol_burley.slang
+    pub coherent_rays: bool,
 }
 
 /// How far a texel inside geometry can move to the closest visible surface

@@ -60,6 +60,10 @@ const uint GEOMETRIES_2_OFFSET;
 [vk::constant_id(19)]
 const uint GEOMETRIES_3_OFFSET;
 
+// Experiment, see BounceSample in sobol_burley.slang
+[vk::constant_id(20)]
+const uint COHERENT_RAYS;
+
 enum LightmapMode : uint
 {
     NonDirectional = 0,

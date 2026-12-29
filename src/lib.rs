@@ -641,6 +641,8 @@ fn initialize_render(app: &mut Glim) {
         geometries_1_offset: geometries_offsets[1],
         geometries_2_offset: geometries_offsets[2],
         geometries_3_offset: geometries_offsets[3],
+        coherent_rays: shader::coherent_rays(config.coherent_rays),
+        pad: [0; 3],
     };
 
     if app.config.is_preview {

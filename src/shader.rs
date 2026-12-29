@@ -1,6 +1,19 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use ash::vk::{self, Handle};
 
 use crate::{as_bytes, compute_shader::ComputeShader, vulkan_context::VulkanContext};
+
+/// Replaces the mode from the config in benchmarks, `BounceSample` in sobol_burley.slang has a list of them
+pub static COHERENT_RAYS: AtomicU32 = AtomicU32::new(u32::MAX);
+
+pub fn coherent_rays(enabled: bool) -> u32 {
+    let mode = COHERENT_RAYS.load(Ordering::Relaxed);
+    if mode != u32::MAX {
+        return mode;
+    }
+    if enabled { 5 } else { 0 }
+}
 
 pub enum ShaderName {
     InitializePreview,
@@ -113,6 +126,9 @@ pub struct SpecializationConstants {
     pub geometries_1_offset: u32, // 17
     pub geometries_2_offset: u32, // 18
     pub geometries_3_offset: u32, // 19
+
+    pub coherent_rays: u32, // 20
+    pub pad: [u32; 3],
 }
 
 pub const SPECIALIZATION_MAP_ENTRIES_LEN: usize =

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "constants.slang"
 #include "util.slang"
 
 // A shuffled, Owen-scrambled Sobol sampler, implemented with the
@@ -201,4 +202,44 @@ uint3 BlueNoiseIndexing(uint pixelIndex,
         uint globalSampleIndex = (sample - 1) + (pixelIndex * length);
         return uint3(globalSampleIndex, 0, 0xffffffff);
     }
+}
+
+// Random numbers of the bounce direction. Traversal is faster if the rays traced at the same time have a similar
+// direction, COHERENT_RAYS is how that's done:
+// 0: independent directions
+// 1, 2: the same direction in a workgroup, or for all texels. Only to measure the best case, the noise is correlated
+// 3, 4: the unit square is split into one cell for each sample. A workgroup, or all texels, use the same cell in a
+// dispatch, and every texel has its own position in it. Only the order of the cells is shared, every texel still
+// uses all of them, so the noise of neighboring texels is not correlated.
+// 5: same cells as 4, but the position in the cell is the one of the shared Sobol point with its lower bits xored with
+// a value for each texel. That keeps the stratification of the sequence. The values of neighboring texels are from a
+// Sobol sequence as well, in the same order as BlueNoiseIndexing uses.
+float2 BounceSample(uint3 indexing, uint dimension, uint texel, uint sampleIndex, uint sampleCount)
+{
+    float2 xi = SobolBurleySample2D(indexing.x, dimension, indexing.y, indexing.z);
+    // with fewer samples the shared cells are noise that the denoiser can't tell apart from lighting
+    if (COHERENT_RAYS == 0 || sampleCount < 32)
+    {
+        return xi;
+    }
+
+    bool workgroup = COHERENT_RAYS == 1 || COHERENT_RAYS == 3;
+    uint seed = hash_uint(workgroup ? texel / 64 : ~0u);
+    float2 shared = SobolBurleySample2D(sampleIndex, dimension, seed, ~0u);
+    if (COHERENT_RAYS <= 2)
+    {
+        return shared;
+    }
+
+    // the first 4^n samples of a Sobol sequence have exactly one in each cell of a 2^n x 2^n grid
+    uint cellBits = firstbithigh(max(sampleCount, 1u)) / 2;
+    if (COHERENT_RAYS == 5)
+    {
+        float2 shift = SobolBurleySample2D(RNGPixelInit1D(texel), dimension, 0x5bd1e995, ~0u);
+        uint2 bits = uint2(shared * 16777216.0) ^ (uint2(shift * 16777216.0) >> cellBits);
+        return float2(bits) * (1.0 / 16777216.0);
+    }
+
+    float cells = float(1u << cellBits);
+    return min((floor(shared * cells) + xi) / cells, 0.99999994);
 }

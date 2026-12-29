@@ -55,7 +55,7 @@ void main(uint3 threadID: SV_DispatchThreadID)
     CreateSample(visibilityIndex, triangleSample, sampleCount, positionWS, normalWS, geometricNormalWS, indexing, terminator);
 
     uint dimension = DIMENSION_INDIRECT_BOUNCE + bounceIndex;
-    float2 xiBounce = SobolBurleySample2D(indexing.x, dimension, indexing.y, indexing.z);
+    float2 xiBounce = BounceSample(indexing, dimension, index, sampleIndex, sampleCount);
 
     Ray ray;
     ray.P = positionWS;

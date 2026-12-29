@@ -107,7 +107,8 @@ namespace Glim
                     lightmapper.coverageMinThreshold,
                     lightmapper.antiAliasing,
                     lightmapper.leakDetection,
-                    lightmapper.lightmapFiltering == LightmapFiltering.Bicubic
+                    lightmapper.lightmapFiltering == LightmapFiltering.Bicubic,
+                    lightmapper.coherentRays
                 );
                 Bake.Start(lightmapper, config);
             };
@@ -160,7 +161,8 @@ namespace Glim
                     lightmapper.coverageMinThreshold,
                     lightmapper.antiAliasing,
                     lightmapper.leakDetection,
-                    lightmapper.lightmapFiltering == LightmapFiltering.Bicubic
+                    lightmapper.lightmapFiltering == LightmapFiltering.Bicubic,
+                    lightmapper.coherentRays
                 );
 
                 Bake.Start(lightmapper, config);
