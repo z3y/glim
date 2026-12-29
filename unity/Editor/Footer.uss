@@ -6,7 +6,6 @@
 
     flex-direction: row;
     align-items: center;
-    margin-top: 8px;
     padding: 5px 0 4px 3px;
 }
 

@@ -5,7 +5,7 @@ using UnityEngine.UIElements;
 namespace Glim
 {
     /// <summary>
-    /// The version of Glim and its links, at the bottom of the lightmapper inspector
+    /// The version of Glim and its links, at the top of the lightmapper inspector
     /// </summary>
     internal sealed class Footer : VisualElement
     {

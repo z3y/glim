@@ -56,6 +56,7 @@ namespace Glim
         public override VisualElement CreateInspectorGUI()
         {
             var root = new VisualElement();
+            root.Add(new Footer());
 
             var lightmapper = target as GlimLightmapper;
 
@@ -297,7 +298,6 @@ namespace Glim
                     }
             };
             root.Add(report);
-            root.Add(new Footer());
 
             void RefreshReport()
             {
