@@ -65,7 +65,7 @@ Lightmap compression works in blocks of 4x4 texels, colors of collapsed charts n
         [HideInInspector] public uint lightmapUVHash = 0;
 
 
-        [Tooltip("Denoises each light bounce and type of light separately on the GPU while baking, by measuring how much noise there is. Doesn't mix charts that are next to each other in the lightmap.")]
+        [Tooltip("Denoises emission, lights, area lights and indirect light separately on the GPU while baking, by measuring how much noise there is. All bounces are denoised together. Doesn't mix charts that are next to each other in the lightmap.")]
         public bool denoise = true;
         public bool fixSeams = true;
         public bool dilate = true;

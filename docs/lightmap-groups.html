@@ -75,7 +75,7 @@ It works best with **Split Charts** and many small details. With **Scale Offset*
 
 ### Denoiser
 
-Denoises emission, lights, area lights and the bounces separately on the GPU while baking.
+Denoises emission, lights, area lights and indirect light separately on the GPU while baking. All bounces are denoised together.
 
 It measures the noise of every texel and only averages texels that are the same within it, so it keeps more detail in contact shadows and indirect light, and gets closer to the result without a denoiser the more samples are used. It never mixes charts that are next to each other in the lightmap.
 With much less than the default samples large blotches can remain. See [how it works](technical-details.html#denoiser).
