@@ -12,7 +12,7 @@ Select `Glim > Glim Debug` in the draw mode dropdown of the Scene view to visual
 
 | View | Description |
 |:--|:--|
-| Lightmap | The baked lightmap without albedo, with **Exposure** in stops. |
+| Diffuse | The baked lightmap without albedo, with **Exposure** in stops. |
 | Directional | The raw directional lightmap, the dominant direction or L1 depending on the [lightmap mode](main-settings.html#lightmap-mode). |
 | Shadowmask | Each channel is a mixed light, the alpha channel is added as white. |
 | Lightmap Index | A different color for each lightmap. |
@@ -23,7 +23,8 @@ Select `Glim > Glim Debug` in the draw mode dropdown of the Scene view to visual
 
 - **Checker** draws squares aligned to the lightmap texels over any view. With a **Checker Size** of `1 Texel` every square is exactly one texel of the baked lightmap.
 - **Filtering** samples the texture with Point, Bilinear or Bicubic filtering, independent of the shaders in the scene.
-- **Centroid** interpolates the lightmap UVs with the `centroid` modifier. The debug view uses 4x MSAA, and without it partially covered pixels at the edges of triangles are evaluated at the pixel center, which can be outside of the triangle and read texels outside of the chart. Compare both to see if leaks at the edges come from the interpolation or the lightmap.
+- **MSAA** is only for the debug view, off by default. It doesn't follow the MSAA settings of the project, so select the same one to see the same leaks at the edges of triangles.
+- **Centroid** interpolates the lightmap UVs with the `centroid` modifier. With MSAA and without centroid, partially covered pixels at the edges of triangles are evaluated at the pixel center, which can be outside of the triangle and read texels outside of the chart. Compare both to see if leaks at the edges come from the interpolation or the lightmap.
 
 Renderers without a lightmap are dark gray in the other views. Post processing isn't applied, and alpha blended materials are drawn as opaque.
 

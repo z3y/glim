@@ -9,7 +9,7 @@ Shader "Hidden/Glim/Debug View"
         #include "UnityCG.cginc"
 
         // same values as GlimDebugMode
-        #define MODE_LIGHTMAP 0
+        #define MODE_DIFFUSE 0
         #define MODE_DIRECTIONAL 1
         #define MODE_SHADOWMASK 2
         #define MODE_LIGHTMAP_INDEX 3
@@ -215,7 +215,7 @@ Shader "Hidden/Glim/Debug View"
 
             float3 color = 0.0;
 
-            if (_GlimDebugMode == MODE_LIGHTMAP || _GlimDebugMode == MODE_DIRECTIONAL || _GlimDebugMode == MODE_SHADOWMASK)
+            if (_GlimDebugMode == MODE_DIFFUSE || _GlimDebugMode == MODE_DIRECTIONAL || _GlimDebugMode == MODE_SHADOWMASK)
             {
                 if (_GlimDebugHasTexture < 0.5)
                 {
@@ -223,7 +223,7 @@ Shader "Hidden/Glim/Debug View"
                 }
 
                 float4 value = SampleLightmapTexture(lightmapUV);
-                if (_GlimDebugMode == MODE_LIGHTMAP)
+                if (_GlimDebugMode == MODE_DIFFUSE)
                 {
                     color = DecodeLightmapColor(value) * _GlimDebugExposure;
                 }

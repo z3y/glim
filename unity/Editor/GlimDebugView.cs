@@ -12,7 +12,7 @@ namespace Glim
     // Must match GlimDebugView.shader
     public enum GlimDebugMode
     {
-        Lightmap = 0,
+        Diffuse = 0,
         Directional = 1,
         Shadowmask = 2,
         LightmapIndex = 3,
@@ -43,7 +43,6 @@ namespace Glim
         const string PrefPrefix = "Glim.DebugView.";
         const string ShaderPath = "Packages/io.github.z3y.glim/Editor/GlimDebugView.shader";
         const string CompositeShaderPath = "Packages/io.github.z3y.glim/Editor/GlimDebugComposite.shader";
-        const int MsaaSamples = 4;
 
         // same as the bake
         const int TerrainStep = 4;
@@ -84,12 +83,16 @@ namespace Glim
             public LOD[] lods;
         }
 
-        public static GlimDebugMode Mode = (GlimDebugMode)EditorPrefs.GetInt(PrefPrefix + "Mode", (int)GlimDebugMode.Lightmap);
+        public static GlimDebugMode Mode = (GlimDebugMode)EditorPrefs.GetInt(PrefPrefix + "Mode", (int)GlimDebugMode.Diffuse);
         public static GlimDebugFiltering Filtering = (GlimDebugFiltering)EditorPrefs.GetInt(PrefPrefix + "Filtering", (int)GlimDebugFiltering.Bilinear);
         /// <summary>
         /// Interpolates the lightmap UVs at the centroid of the covered samples instead of the pixel center
         /// </summary>
         public static bool Centroid = EditorPrefs.GetBool(PrefPrefix + "Centroid", false);
+        /// <summary>
+        /// Samples of the debug view target, 1 is off. Independent of the MSAA settings of the project
+        /// </summary>
+        public static int Msaa = EditorPrefs.GetInt(PrefPrefix + "Msaa", 1);
         public static bool Checker = EditorPrefs.GetBool(PrefPrefix + "Checker", true);
         /// <summary>
         /// Width of a square of the checker in texels
@@ -151,6 +154,7 @@ namespace Glim
             EditorPrefs.SetInt(PrefPrefix + "Mode", (int)Mode);
             EditorPrefs.SetInt(PrefPrefix + "Filtering", (int)Filtering);
             EditorPrefs.SetBool(PrefPrefix + "Centroid", Centroid);
+            EditorPrefs.SetInt(PrefPrefix + "Msaa", Msaa);
             EditorPrefs.SetBool(PrefPrefix + "Checker", Checker);
             EditorPrefs.SetInt(PrefPrefix + "CheckerSize", CheckerSize);
             EditorPrefs.SetFloat(PrefPrefix + "Exposure", Exposure);
@@ -569,14 +573,21 @@ namespace Glim
 
             _cmd ??= new CommandBuffer { name = "Glim Debug View" };
 
-            if (!_target || _target.width != width || _target.height != height)
+            var descriptor = new RenderTextureDescriptor(width, height, RenderTextureFormat.ARGBHalf, 32)
+            {
+                sRGB = false,
+                msaaSamples = Mathf.Max(Msaa, 1),
+            };
+            // falls back to a lower count if the GPU doesn't support it
+            descriptor.msaaSamples = Mathf.Max(SystemInfo.GetRenderTextureSupportedMSAASampleCount(descriptor), 1);
+
+            if (!_target || _target.width != width || _target.height != height || _target.antiAliasing != descriptor.msaaSamples)
             {
                 UnityEngine.Object.DestroyImmediate(_target);
-                _target = new RenderTexture(width, height, 32, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+                _target = new RenderTexture(descriptor)
                 {
                     name = "Glim Debug View",
                     hideFlags = HideFlags.HideAndDontSave,
-                    antiAliasing = MsaaSamples,
                 };
             }
 
@@ -620,7 +631,7 @@ namespace Glim
 
         static readonly GUIContent[] ModeNames =
         {
-            new("Lightmap", "The baked lightmap without albedo"),
+            new("Diffuse", "The baked lightmap without albedo"),
             new("Directional", "The directional lightmap, the dominant direction or L1 depending on the lightmap mode"),
             new("Shadowmask", "Each channel is a mixed light, the alpha channel is added as white"),
             new("Lightmap Index", "A different color for each lightmap"),
@@ -632,6 +643,9 @@ namespace Glim
 
         static readonly GUIContent[] CheckerSizeNames = { new("1 Texel"), new("2 Texels"), new("4 Texels"), new("8 Texels"), new("16 Texels") };
         static readonly int[] CheckerSizes = { 1, 2, 4, 8, 16 };
+
+        static readonly GUIContent[] MsaaNames = { new("Off"), new("2x"), new("4x"), new("8x") };
+        static readonly int[] MsaaSamples = { 1, 2, 4, 8 };
 
         // same colors as Heatmap in the shader
         static readonly Color Low = new Color(0.05f, 0.15f, 1f).gamma;
@@ -688,7 +702,7 @@ namespace Glim
 
                 switch (GlimDebugView.Mode)
                 {
-                    case GlimDebugMode.Lightmap:
+                    case GlimDebugMode.Diffuse:
                         GlimDebugView.Exposure = EditorGUILayout.Slider(new GUIContent("Exposure", "In stops"), GlimDebugView.Exposure, -10f, 10f);
                         FilteringField();
                         break;
@@ -715,6 +729,10 @@ namespace Glim
                 {
                     GlimDebugView.CheckerSize = EditorGUILayout.IntPopup(new GUIContent("Checker Size", "Size of a square in lightmap texels"), GlimDebugView.CheckerSize, CheckerSizeNames, CheckerSizes);
                 }
+
+                GlimDebugView.Msaa = EditorGUILayout.IntPopup(
+                    new GUIContent("MSAA", "Only for the debug view, independent of the project settings. Use the same as the project to see the same leaks at the edges of triangles"),
+                    GlimDebugView.Msaa, MsaaNames, MsaaSamples);
 
                 GlimDebugView.Centroid = EditorGUILayout.Toggle(
                     new GUIContent("Centroid", "Centroid interpolation for the lightmap UVs. Without it, partially covered pixels at the edges of triangles can read texels outside of the chart with MSAA"),
