@@ -699,6 +699,44 @@ mod tests {
         }
     }
 
+    /// Smooth normals of flat surfaces can point away from the face, the texels are still on the same surface.
+    /// They are filtered in every direction, not only along the one where the normal isn't tilted.
+    fn lighting_denoiser_tilted_normals(hardware_rt: bool) {
+        for tilt in [vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0)] {
+            // second differences along both axes of the lightmap
+            let mut roughness = [[0.0f32; 2]; 2];
+            for (i, denoiser) in [Denoiser::Off, Denoiser::Glim].into_iter().enumerate() {
+                let mut scene = TestScene::new(128, hardware_rt);
+                scene.config.lightmap_mode = LightmapMode::NonDirectional;
+                scene.config.direct_emission_samples = 16;
+                scene.config.preview_settings.denoiser = denoiser;
+                let receiver = floor(&mut scene, 64);
+                for normal in &mut scene.normals {
+                    *normal = (*normal + tilt).normalize();
+                }
+                let material = Material {
+                    emission: Vec3::ONE,
+                    ..DIFFUSE
+                };
+                ceiling_quad(&mut scene, 0.7, vec2(1.0, 0.6), material);
+                let baked = scene.bake("lighting_denoiser_tilted_normals");
+
+                for y in 1..receiver.cell.size - 1 {
+                    for x in 1..receiver.cell.size - 1 {
+                        let texel = |x, y| baked.texel(receiver.cell, x, y);
+                        let center = 2.0 * texel(x, y);
+                        roughness[i][0] += (texel(x - 1, y) + texel(x + 1, y) - center).abs();
+                        roughness[i][1] += (texel(x, y - 1) + texel(x, y + 1) - center).abs();
+                    }
+                }
+            }
+            println!("tilt {tilt}: roughness {roughness:?}");
+            for axis in 0..2 {
+                assert!(roughness[1][axis] < roughness[0][axis] * 0.2);
+            }
+        }
+    }
+
     /// A single sample can't be split into halves and is copied, like the texels of groups with another denoiser
     fn lighting_denoiser_copy(hardware_rt: bool) {
         let mut results = Vec::new();
@@ -1521,6 +1559,7 @@ mod tests {
         lighting_lights,
         lighting_emission,
         lighting_denoiser,
+        lighting_denoiser_tilted_normals,
         lighting_denoiser_copy,
         lighting_transparent_emission,
         lighting_blocked_dim_emission,

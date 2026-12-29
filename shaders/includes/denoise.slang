@@ -100,6 +100,7 @@ struct TexelPlane
 {
     float3 position;
     float3 normal;
+    float3 geometricNormal;
     float3 dx;
     float3 dy;
     float texelSize;
@@ -117,10 +118,12 @@ struct TexelPlane
             return 0.0;
         }
         // Different surfaces can be closer together than a texel. The same one only leaves the plane as far as the
-        // normal changes.
+        // normal changes. Smooth normals can be tilted away from a flat face, where only the plane of the triangle
+        // matches. On curved surfaces with large triangles it's the one of the smooth normal.
         float3 between = otherPosition - position;
         float sine = sqrt(saturate(1.0 - cosine * cosine));
-        if (abs(dot(between, normal)) > length(between) * sine + texelSize * 0.25)
+        float planeDistance = min(abs(dot(between, normal)), abs(dot(between, geometricNormal)));
+        if (planeDistance > length(between) * sine + texelSize * 0.25)
         {
             return 0.0;
         }
@@ -140,6 +143,8 @@ struct TexelPlane
         TexelPlane plane;
         plane.position = v[0].position + edge1 * bary.x + edge2 * bary.y;
         plane.normal = normalize(normal) * (frontFace ? 1.0 : -1.0);
+        // only used for the distance to the plane, the side doesn't matter
+        plane.geometricNormal = normalize(cross(edge1, edge2));
 
         TexelSpace space = TexelSpace::Create(v);
         float2 stepX = space.BaryStep(float2(1.0, 0.0));
