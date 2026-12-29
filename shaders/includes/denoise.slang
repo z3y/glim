@@ -130,6 +130,28 @@ struct TexelPlane
         return exp((cosine - 1.0) * 10.0);
     }
 
+    [mutating]
+    void Scale(float scale)
+    {
+        position *= scale;
+        normal *= scale;
+        geometricNormal *= scale;
+        dx *= scale;
+        dy *= scale;
+        texelSize *= scale;
+    }
+
+    [mutating]
+    void Add(TexelPlane other, float weight)
+    {
+        position += other.position * weight;
+        normal += other.normal * weight;
+        geometricNormal += other.geometricNormal * weight;
+        dx += other.dx * weight;
+        dy += other.dy * weight;
+        texelSize += other.texelSize * weight;
+    }
+
     static TexelPlane Create(uint visibilityIndex, bool frontFace)
     {
         float4 visibility = LoadFloat4(Push.rt.visibility, visibilityIndex);
@@ -156,10 +178,43 @@ struct TexelPlane
     }
 };
 
+// Several triangles can share a texel, which has the average light of all of them. The plane is averaged with the same
+// weights, otherwise texels on an edge would only be filtered with the ones on one side of it, and lose the anti
+// aliasing. See SelectTriangle for the layout.
 TexelPlane LoadTexelPlane(uint index)
 {
-    uint visibilityIndex = LoadUInt2(Push.texelTriangles, index).x;
-    return TexelPlane::Create(visibilityIndex, (Push.lightmapGroup & DENOISE_FRONT_FACE_BIT) != 0);
+    bool frontFace = (Push.lightmapGroup & DENOISE_FRONT_FACE_BIT) != 0;
+    uint2 entry = LoadUInt2(Push.texelTriangles, index);
+    TexelPlane plane = TexelPlane::Create(entry.x, frontFace);
+    uint list = entry.y;
+    if (list == 0)
+    {
+        return plane;
+    }
+
+    uint *lists = (uint *)Push.texelTriangles;
+    uint last = lists[list] - 1;
+    float end = last > 0 ? asfloat(lists[list + 1]) : 1.0;
+    float weightSum = end;
+    TexelPlane sum = plane;
+    sum.Scale(end);
+    for (uint i = 1; i <= last; i++)
+    {
+        float start = end;
+        end = i < last ? asfloat(lists[list + 1 + i]) : 1.0;
+        float weight = end - start;
+        TexelPlane other = TexelPlane::Create(entry.x + i, frontFace);
+        // only if it's a continuation of the same surface
+        if (weight > 0.0 && dot(plane.normal, other.normal) > 0.0 && distance(plane.position, other.position) < plane.texelSize * 2.0)
+        {
+            sum.Add(other, weight);
+            weightSum += weight;
+        }
+    }
+    sum.Scale(1.0 / weightSum);
+    sum.normal = normalize(sum.normal);
+    sum.geometricNormal = normalize(sum.geometricNormal);
+    return sum;
 }
 
 // Both halves of the samples as half floats, and the standard deviation of one half in w

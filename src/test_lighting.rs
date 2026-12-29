@@ -737,6 +737,87 @@ mod tests {
         }
     }
 
+    /// Texels on the edge between two flat shaded faces have the average light of both. They have to stay that way, and
+    /// not get filtered with the texels of only one side.
+    fn lighting_denoiser_shared_texels(hardware_rt: bool) {
+        for angle in [45.0f32, 80.0] {
+            let mut results = Vec::new();
+            let mut receiver = None;
+            for (samples, denoiser) in [
+                (4096, Denoiser::Off),
+                (32, Denoiser::Off),
+                (32, Denoiser::Glim),
+            ] {
+                let mut scene = TestScene::new(128, hardware_rt);
+                scene.config.lightmap_mode = LightmapMode::NonDirectional;
+                scene.config.direct_emission_samples = samples;
+                scene.config.preview_settings.denoiser = denoiser;
+
+                const SIZE: usize = 64;
+                let cell = scene.add_cell(SIZE, &DIFFUSE);
+                // the fold isn't aligned to the texels
+                let fold = |v: f32| 0.35 + v * 0.3;
+                let start = scene.indices.len();
+                for (side, tilt) in [(0, 0.0), (1, angle.to_radians())] {
+                    // rotated around the fold
+                    let along = vec3(0.3, 0.0, 1.0).normalize();
+                    let point = |u: f32, v: f32| {
+                        let hinge = vec3(fold(v), 0.0, v);
+                        let offset = vec3(u - fold(v), 0.0, 0.0);
+                        let rotation = glam::Quat::from_axis_angle(along, -tilt);
+                        hinge + rotation * offset
+                    };
+                    let edge = [fold(0.0), fold(1.0)];
+                    let (left, right) = if side == 0 {
+                        ([0.0; 2], edge)
+                    } else {
+                        (edge, [1.0; 2])
+                    };
+                    let corners = [(left[0], 0.0), (left[1], 1.0), (right[1], 1.0), (right[0], 0.0)];
+                    let points = corners.map(|(u, v)| point(u, v));
+                    let normal = (points[1] - points[0]).cross(points[2] - points[0]).normalize();
+                    let base = scene.positions.len() as u32;
+                    for ((u, v), p) in corners.into_iter().zip(points) {
+                        scene.positions.push(p);
+                        scene.normals.push(normal);
+                        scene.uvs.push(scene.lightmap_uv(cell, vec2(u, v)));
+                    }
+                    scene.indices.extend([0, 1, 2, 0, 2, 3].map(|index| base + index));
+                }
+                scene.add_material(start, &DIFFUSE);
+                let material = Material {
+                    emission: Vec3::ONE,
+                    ..DIFFUSE
+                };
+                // facing down
+                scene.quad(vec3(-2.0, 1.5, -1.0), Vec3::X * 3.0, Vec3::Z * 3.0, 16, material);
+                results.push(scene.bake("lighting_denoiser_shared_texels"));
+                receiver = Some((cell, fold));
+            }
+
+            let (cell, fold) = receiver.unwrap();
+            let mut errors = [0.0f32; 2];
+            let mut contrast = 0.0;
+            let mut count = 0;
+            for y in 0..cell.size {
+                let row = |v: usize| (fold(v as f32 / cell.size as f32) * cell.size as f32) as usize;
+                let (first, last) = (row(y), row(y + 1));
+                let reference = |x| results[0].texel(cell, x, y);
+                contrast += (reference(first - 2) - reference(last + 2)).abs();
+                for x in first..=last {
+                    for i in 0..2 {
+                        errors[i] += (results[i + 1].texel(cell, x, y) - reference(x)).powi(2);
+                    }
+                    count += 1;
+                }
+            }
+            contrast /= cell.size as f32;
+            let errors = errors.map(|error| (error / count as f32).sqrt() / contrast);
+            println!("{angle} degrees: error on the edge relative to the contrast {errors:?}");
+            assert!(errors[1] < 0.075);
+        }
+    }
+
     /// A single sample can't be split into halves and is copied, like the texels of groups with another denoiser
     fn lighting_denoiser_copy(hardware_rt: bool) {
         let mut results = Vec::new();
@@ -1570,6 +1651,7 @@ mod tests {
         lighting_emission,
         lighting_denoiser,
         lighting_denoiser_tilted_normals,
+        lighting_denoiser_shared_texels,
         lighting_denoiser_copy,
         lighting_transparent_emission,
         lighting_blocked_dim_emission,
