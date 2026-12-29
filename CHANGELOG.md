@@ -1,6 +1,6 @@
 # [Glim](https://github.com/z3y/glim)
 
-# Unreleased
+# v0.19.0
 
 - Removed Open Image Denoise
 - Implemented a new high quality GPU denoiser, which replaces OIDN
