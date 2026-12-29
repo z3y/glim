@@ -2,44 +2,29 @@
 
 # Unreleased
 
-- Added a denoiser that runs on the GPU while baking, it replaces Open Image Denoise. Lightmap groups with Denoise enabled use it
-  - Emission and sky, lights, area lights and all bounces together are denoised separately, each bounce starts from the samples of the previous one. The sum of the first half of the samples is kept too, the difference between both halves is the variance of a texel
-  - Non-local means with cross filtered halves (Rousselle et al. 2012) and a weighted linear fit instead of an average (similar to NFOR, Bitterli et al. 2016). A second pass filters the original samples again with weights from the first one, with the local gradient removed before comparing patches, followed by two a-trous passes at step 3 and 1 on the result
-  - The patches of a workgroup overlap, so the first pass calculates the distances between texels once for each offset in groupshared memory. Regions without texels and groups without noise are skipped
-  - Texels are rejected if they aren't where the position derivatives of the current texel predict them, so charts next to each other in the lightmap are never mixed. Surfaces closer together than a texel are told apart by the distance to the plane of the texel, which can only be as large as the normals allow. The distance is the smaller one of the planes of the interpolated and the geometric normal. With only the interpolated one, texels of flat faces with tilted smooth normals were rejected in the direction of the tilt and filtered along a single axis, which left streaks
-  - Texels shared by several triangles use the average position, normal and derivatives of all of them, weighted by coverage like their samples. With only the triangle that covers the most, texels on hard edges were filtered with one side of the edge, which removed the anti aliasing
-  - Runs on the compacted texels in regions of 512x512 with a border of 52 texels, without decompacting. Everything it keeps for each texel is stored as half floats and replaces the two bounce buffers, 24 bytes for each texel like without a denoiser, 32 with directional and 36 with combined SH, and up to 23 MiB for the region
-  - In a test interior with the default samples (64 direct, 512 emission, 512 indirect) the relative error is 1.0% compared to 2.9% with Open Image Denoise and 4.3% without a denoiser. It's slower, around 0.4s instead of 0.03s for a 1024x1024 lightmap with 4 bounces
-- Removed Open Image Denoise. The library isn't loaded at runtime anymore, so it doesn't have to be installed and the `OpenImageDenoise_DIR` environment variable isn't used. The pass over the decompacted diffuse, directional and SH lightmaps is gone, together with the 1 texel dilation before it
-
-- Added a Glim Debug draw mode to the Scene view, for Built-in and URP. It shows the diffuse lightmap with an exposure, the directional lightmap, shadowmask, lightmap index, texel density, texel stretch and world space vertex normals, with settings in an overlay
-  - Checker can be drawn over any of them. The squares are calculated from the lightmap UVs multiplied by the lightmap resolution, so they are aligned to the texels and one square is exactly 1, 2, 4, 8 or 16 of them. It's box filtered with the screen space derivatives
-  - Centroid switches the lightmap UVs to a `centroid` interpolator, which is evaluated inside of the triangle for partially covered MSAA pixels instead of extrapolated to the pixel center. The derivatives always use the regular one, centroid positions are not evenly spaced
-  - The target of the debug view has its own MSAA setting, off by default, it doesn't follow the one of the project
-  - Dither adds interleaved gradient noise of up to half an 8 bit step in sRGB when the target is copied to the Scene view, off by default. Post processing usually does this, but it isn't applied to the debug view
-  - Density and stretch use the Jacobian between lightmap texels and the world position from screen space derivatives, stretch is the ratio of its singular values
-  - Replacement shaders don't work in SRPs, so renderers are drawn with a command buffer into a separate target before the Scene view camera renders, and copied over it in the overlay queue. Split Charts UVs are read from the vertex streams
-- Added Lightmap Filtering to the Glim Lightmapper, Bilinear by default. Bicubic is for shaders that sample lightmaps with a cubic B-spline, which reads 4x4 texels
-  - The UV packer draws every texel closer than the filter radius to a triangle, 2 instead of 1. The smallest footprint of a chart is `ceil(size) + 3` texels on each axis instead of `ceil(size) + 1`. Collapsed charts keep a margin of 1 texel, the weights next to the center aren't 0 like with bilinear filtering
-  - Dilate fills 2 texels around the charts, and the search area of Leak Detection is 1 texel larger in every direction
-  - Fix Seams solves with the 16 B-spline weights on each side instead of the 4 bilinear ones
-- Added Collapse Charts to the lightmap group, off by default. Charts that are up to 1 texel wide or high at the current packing scale are packed as a single row, column or texel without any margin
-  - The collapsed axis is constant in the center of its texel, where the bilinear weights of the texels around it are 0. The other axis is scaled so both ends are in the center of a texel, which means that only baked texels are read. Strips with gaps are not collapsed
-  - The lightmap is baked with different UVs, where collapsed charts are stretched over the texel, triangles without an area have no texels to bake. Fix Seams uses the final ones, its bilinear taps would change the charts next to it otherwise
-  - Dilate doesn't fill the margin of other charts from collapsed ones, and the jittered albedo and emission passes are skipped for renderers that have them
-- UV packing scale is up to 5% larger with many small charts. Charts are offset by a fraction of a texel, so bilinear filtering reads the fewest texels possible, `ceil(size) + 1` on each axis
-  - Before, they started at the edge of a texel, which always read the one next to it with a weight of 0.5 and needed one more texel for about half of all sizes
-  - Placed charts are stretched by less than a texel on each axis, so both ends are in the center of a texel. The first and last texels are half covered and baked, instead of only filled by Dilate. Charts that would need pixels of other ones for this keep their size and are centered in the footprint
-- The UV packer fixes stretched charts, so texels have the same world space size on both axes. Before, each chart only had a single scale from its area, and kept the proportions of its UVs. Objects with a non uniform scale are stretched too, the scale isn't part of their UVs
-  - The scale of each axis is the average length of the position derivative along it, weighted by the area in the lightmap. The area of the chart doesn't change, and Scale Exponent has no effect on it
-  - With Split Charts every chart has its own. With Scale Offset it's only used for meshes with a single chart, the margin between the charts of a mesh would get smaller on one axis
-- Charts longer than the lightmap don't lower the scale of all the others in the UV packer anymore. The largest scale was limited by the longest chart, now that axis is squashed to the size of the lightmap for each scale that is tried. If there are some on both axes they would always cross, so the ones on one axis leave space for the others
-  - Used for the same charts as the separate scale of each axis above
-- Renamed the Leak Detection options in the inspector: Block Compression is now 4x4 Block, and Bilinear is Texel, since it follows Lightmap Filtering. The values and the names in code are the same
-- The packing scale is printed next to the coverage. Coverage includes the margins, so it can't be used to compare Collapse Charts
-- Fixed Dilate filling texels from the wrong chart. An empty texel next to two charts was filled from the one with the higher coverage, but at corners the other one can be the one that reads it, so light from a different chart leaked in. Now the triangles of the texel are tested against the filter footprint of the empty one, and a chart that doesn't read it is only used if no other does. Also applies to shadowmasks
-- Fixed Leak Detection moving visible texels next to objects that mix materials with and without double sided GI. Rays are followed through objects by counting the surfaces they enter and leave. Double sided ones were skipped completely, so a ray that entered through one and left through a single sided back face looked like it started inside. Entering through a double sided surface counts now, leaving through one still never means that the texel is inside
-- Fixed large charts reading texels of other charts in lightmaps up to 8k. The tolerance of the triangle and texel overlap test in the UV packer was `1e-5` of the triangle size, enough to miss texels with a filtering weight of over 1% on charts that are thousands of texels wide. It's `1e-6` now
+- Removed Open Image Denoise
+- Implemented a new high quality GPU denoiser, which replaces OIDN
+  - Direct and indirect bounces are denoised separately
+  - It uses non-local means with cross filtered halves (Rousselle et al. 2012) and a weighted linear fit (similar to NFOR, Bitterli et al. 2016). A second pass filters the original samples again with weights from the first one, with the local gradient removed before comparing patches, followed by two a-trous passes at step 3 and 1 on the result
+  - Texels shared by several triangles use the average position, normal and derivatives of all of them, weighted by coverage
+  - It's slower than OIDN, but produces better results in all cases
+  - The denoiser can no longer leak light from neighbouring charts
+- Added a Glim Debug draw mode for the Scene view
+  - It shows the diffuse, directional lightmap, shadowmask, lightmap index, texel density, texel stretch and normals
+- Added Lightmap Filtering with Bilinear and Bicubic options
+  - The UV packer can now leave enough padding for bicubic sampling too
+  - Fix Seams can solve with the 16 B-spline weights on each side instead of the 4 bilinear ones
+- Added a Collapse Charts option
+  - Charts that are up to 1 texel wide or high are packed as a single row, column or texel without any margin
+- UV packing scale is up to 5% larger with many small charts
+  - Charts are offset by a fraction of a texel, so bilinear filtering reads the fewest texels possible
+  - Before they started at the edge of a texel, which always read the one next to it with a weight of 0.5 and needed one more texel for about half of all sizes
+  - Placed charts are stretched by less than a texel on each axis, so both ends are in the center of a texel
+- The UV packer fixes stretched charts, so texels have the same world space size on both axes. Before, each chart only had a single scale from its area, and kept the proportions of its UVs
+- Charts larger than the lightmap don't lower the scale of all the others in the UV packer anymore
+  - The largest scale was limited by the longest chart, now that axis is squashed to the size of the lightmap
+- The packing scale is now also printed next to the coverage, since its more important than the coverage itself
+- Fixed Leak Detection moving visible texels next to objects that mix materials with and without double sided GI
 
 # v0.18.0
 
