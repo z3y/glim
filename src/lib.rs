@@ -40,7 +40,6 @@ use crate::{
     compute_shader::ComputeShader,
     lights::Light,
     mesh::{GpuMesh, Mesh, VulkanAs, create_tlas},
-    oidn::Oidn,
     preview::{PreviewHost, PreviewStats, apply_host_camera, update_camera},
     preview_external::ExternalHost,
     texture2d::Texture2D,
@@ -60,7 +59,6 @@ mod light_tree;
 mod lights;
 mod mesh;
 mod meta;
-mod oidn;
 mod pack;
 mod preview;
 mod preview_external;
@@ -2837,8 +2835,7 @@ fn render_lightmaps(app: &mut Glim) {
     let mut buffer = vec![Vec4::ZERO; max_resolution * max_resolution];
     bake_shadowmasks(app, &texels, &compaction, &texel_triangles_buffer, &mut buffer);
 
-    // Everything is traced at this point. The denoiser needs a lot of VRAM,
-    // free what is only used for tracing before it's loaded.
+    // Everything is traced at this point, free what is only used for tracing
     app.compacted_visibility.destroy(&app.vk);
     compaction_buffer.destroy(&app.vk);
     drop(compaction_buffer);
@@ -2888,38 +2885,6 @@ fn render_lightmaps(app: &mut Glim) {
             lightmap_texels_channels * texels_count,
         )
     };
-
-    let uses_oidn = app
-        .groups
-        .iter()
-        .any(|group| group.settings.denoiser == Denoiser::Oidn && !group.settings.discard);
-    let oidn = uses_oidn.then(Oidn::load);
-    let mut oidn = if let Some(Ok(oidn)) = oidn {
-        Some(oidn)
-    } else {
-        match oidn {
-            Some(Err(err)) => {
-                let message = "Failed to load Open Image Denoise";
-                Log::msg(&message);
-                Log::msg(&err.to_string());
-            }
-            _ => {}
-        };
-        None
-    };
-
-    if let Some(oidn) = oidn.as_mut() {
-        Log::msg(&format!(
-            "Open Image Denoise 2.0 loaded with device {:?}",
-            oidn.device_type()
-        ));
-
-        let size = max_resolution * max_resolution * 4 * size_of::<f32>();
-
-        if !oidn.reserve_buffer(size) {
-            Log::msg(&format!("OIDN: failed to reserve {} bytes", size));
-        }
-    }
 
     let mut mask = vec![false; max_resolution * max_resolution];
 
@@ -2973,28 +2938,8 @@ fn render_lightmaps(app: &mut Glim) {
             app.config.bicubic,
         );
 
-        const DILATE_DENOISE: usize = 1;
         let dilate_final = margins.filter_radius;
         const BLOCK_FILL: bool = true;
-
-        if settings.denoiser == Denoiser::Oidn {
-            // fix denoiser artifacts on edges
-            if settings.dilate {
-                dilate_texture(&mut buffer, &mut mask, &margins, DILATE_DENOISE);
-            }
-            match &oidn {
-                Some(oidn) => {
-                    let start = Instant::now();
-                    oidn.denoise(&mut buffer, resolution, resolution, false);
-                    let elapsed = start.elapsed().as_secs_f32();
-                    app.benchmarks.push(("Denoise Diffuse", elapsed));
-                }
-                None => {
-                    let message = format!("<color=red>Denoise Failed</color>");
-                    Log::msg(&message);
-                }
-            }
-        }
 
         let start = Instant::now();
         if settings.dilate {
@@ -3072,22 +3017,6 @@ fn render_lightmaps(app: &mut Glim) {
                 &group,
             );
 
-            if settings.denoiser == Denoiser::Oidn {
-                // fix denoiser artifacts on edges
-                if settings.dilate {
-                    dilate_texture(&mut buffer, &mut mask, &margins, DILATE_DENOISE);
-                }
-                match &oidn {
-                    Some(oidn) => {
-                        oidn.denoise(&mut buffer, resolution, resolution, true);
-                    }
-                    None => {
-                        let message = format!("<color=red>Denoise Failed</color>");
-                        Log::msg(&message);
-                    }
-                }
-            }
-
             render_normals(&mut buffer_copy, &texels, &app.gpu_mesh.merged_mesh, &group);
 
             if settings.dilate {
@@ -3154,22 +3083,6 @@ fn render_lightmaps(app: &mut Glim) {
                 &app.gpu_mesh.merged_mesh,
                 &group,
             );
-
-            if settings.denoiser == Denoiser::Oidn {
-                // fix denoiser artifacts on edges
-                if settings.dilate {
-                    dilate_texture(&mut buffer, &mut mask, &margins, DILATE_DENOISE);
-                }
-                match &oidn {
-                    Some(oidn) => {
-                        oidn.denoise(&mut buffer, resolution, resolution, false);
-                    }
-                    None => {
-                        let message = format!("<color=red>Denoise Failed</color>");
-                        Log::msg(&message);
-                    }
-                }
-            }
 
             if settings.dilate {
                 dilate_texture(&mut buffer, &mut mask, &margins, dilate_final);

@@ -8,7 +8,6 @@ use ash::vk;
 
 use crate::{
     Glim, as_bytes,
-    bindings::Denoiser,
     buffer::Buffer,
     compute_shader::ComputeShader,
     raster::{Compaction, morton_encode},
@@ -132,7 +131,7 @@ impl GlimDenoiser {
                 group,
                 front_face: i < app.groups.len(),
                 resolution: settings.width,
-                enabled: settings.denoiser == Denoiser::Glim,
+                enabled: settings.denoise,
                 regions: find_regions(compaction, i, settings.width),
             };
             if layer.enabled {

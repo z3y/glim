@@ -202,14 +202,6 @@ pub extern "C" fn app_next_log(ty: *mut LogType, buffer: *mut u8, capacity: u32)
     length as i32
 }
 
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Denoiser {
-    Off = 0,
-    Glim = 1,
-    Oidn = 2,
-}
-
 #[repr(C)]
 #[derive(Clone, Debug)]
 pub struct LightmapSettings {
@@ -217,7 +209,7 @@ pub struct LightmapSettings {
     pub height: u32,
 
     pub dilate: bool,
-    pub denoiser: Denoiser,
+    pub denoise: bool,
     pub fix_seams: bool,
 
     pub discard: bool,

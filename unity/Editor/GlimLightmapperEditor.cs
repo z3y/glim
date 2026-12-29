@@ -131,7 +131,7 @@ namespace Glim
                 var camera = sceneView.camera;
 
                 var previewSettings = new Bindings.LightmapSettings(
-                    ScenePreview.InitialWidth, ScenePreview.InitialHeight, false, Denoiser.Off, false, false);
+                    ScenePreview.InitialWidth, ScenePreview.InitialHeight, false, false, false, false);
 
                 var config = new Bindings.GlimConfig(
                     Bindings.CoordinateSystem.Unity,

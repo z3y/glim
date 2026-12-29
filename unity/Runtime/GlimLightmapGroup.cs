@@ -1,7 +1,6 @@
 #if UNITY_EDITOR
 using System;
 using UnityEngine;
-using UnityEngine.Serialization;
 
 namespace Glim
 {
@@ -16,14 +15,6 @@ namespace Glim
         None = 0,
         ScaleOffset = 1,
         SplitCharts = 2,
-    }
-
-    // Must match bindings.rs. This was a bool before, groups that had it enabled use Glim.
-    public enum Denoiser : byte
-    {
-        Off = 0,
-        Glim = 1,
-        OpenImageDenoise = 2,
     }
 
     public enum Resolution : uint
@@ -74,17 +65,8 @@ Lightmap compression works in blocks of 4x4 texels, colors of collapsed charts n
         [HideInInspector] public uint lightmapUVHash = 0;
 
 
-        [Tooltip(@"Off:
-Keeps the noise.
-
-Glim:
-Denoises each light bounce and type of light separately on the GPU while baking, by measuring how much noise there is. Keeps more detail in indirect light and contact shadows, and doesn't mix charts that are next to each other in the lightmap. No installation needed.
-
-Open Image Denoise:
-Denoises the finished lightmap. Has to be installed separately, otherwise it's skipped.
-")]
-        [FormerlySerializedAs("denoise")]
-        public Denoiser denoiser = Denoiser.Glim;
+        [Tooltip("Denoises each light bounce and type of light separately on the GPU while baking, by measuring how much noise there is. Doesn't mix charts that are next to each other in the lightmap.")]
+        public bool denoise = true;
         public bool fixSeams = true;
         public bool dilate = true;
 

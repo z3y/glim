@@ -117,7 +117,7 @@ mod tests {
             let settings = LightmapSettings {
                 width: resolution as u32,
                 height: resolution as u32,
-                denoiser: Denoiser::Off,
+                denoise: false,
                 dilate: false,
                 fix_seams: false,
                 discard: false,
@@ -646,11 +646,11 @@ mod tests {
             let mut direction = [[0.0f32; 3]; 2];
             let mut average = [0.0; 2];
             let mut roughness = [0.0; 2];
-            for (i, denoiser) in [Denoiser::Off, Denoiser::Glim].into_iter().enumerate() {
+            for (i, denoise) in [false, true].into_iter().enumerate() {
                 let mut scene = TestScene::new(128, hardware_rt);
                 scene.config.lightmap_mode = mode;
                 scene.config.direct_emission_samples = 16;
-                scene.config.preview_settings.denoiser = denoiser;
+                scene.config.preview_settings.denoise = denoise;
                 let receiver = floor(&mut scene, 64);
                 let material = Material {
                     emission: Vec3::ONE,
@@ -660,10 +660,10 @@ mod tests {
                 let path = scene.output_path("lighting_denoiser");
                 let baked = scene.bake("lighting_denoiser");
 
-                let noise = if denoiser == Denoiser::Off { 1.0 } else { 0.1 };
+                let noise = if denoise { 0.1 } else { 1.0 };
                 // the file has L0 instead of the diffuse light for combined SH
                 if mode != LightmapMode::CombinedSH {
-                    let what = format!("{name} {denoiser:?}");
+                    let what = format!("{name} denoise {denoise}");
                     assert_quad(&what, &baked, &receiver, noise, |p| {
                         quad_light(p, FLOOR_NORMAL, &emitter, |_| true)
                     });
@@ -705,11 +705,11 @@ mod tests {
         for tilt in [vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0)] {
             // second differences along both axes of the lightmap
             let mut roughness = [[0.0f32; 2]; 2];
-            for (i, denoiser) in [Denoiser::Off, Denoiser::Glim].into_iter().enumerate() {
+            for (i, denoise) in [false, true].into_iter().enumerate() {
                 let mut scene = TestScene::new(128, hardware_rt);
                 scene.config.lightmap_mode = LightmapMode::NonDirectional;
                 scene.config.direct_emission_samples = 16;
-                scene.config.preview_settings.denoiser = denoiser;
+                scene.config.preview_settings.denoise = denoise;
                 let receiver = floor(&mut scene, 64);
                 for normal in &mut scene.normals {
                     *normal = (*normal + tilt).normalize();
@@ -743,15 +743,11 @@ mod tests {
         for angle in [45.0f32, 80.0] {
             let mut results = Vec::new();
             let mut receiver = None;
-            for (samples, denoiser) in [
-                (4096, Denoiser::Off),
-                (32, Denoiser::Off),
-                (32, Denoiser::Glim),
-            ] {
+            for (samples, denoise) in [(4096, false), (32, false), (32, true)] {
                 let mut scene = TestScene::new(128, hardware_rt);
                 scene.config.lightmap_mode = LightmapMode::NonDirectional;
                 scene.config.direct_emission_samples = samples;
-                scene.config.preview_settings.denoiser = denoiser;
+                scene.config.preview_settings.denoise = denoise;
 
                 const SIZE: usize = 64;
                 let cell = scene.add_cell(SIZE, &DIFFUSE);
@@ -818,17 +814,17 @@ mod tests {
         }
     }
 
-    /// A single sample can't be split into halves and is copied, like the texels of groups with another denoiser
+    /// A single sample can't be split into halves and is copied, like the texels of groups with the denoiser off
     fn lighting_denoiser_copy(hardware_rt: bool) {
         let mut results = Vec::new();
-        for denoiser in [Denoiser::Off, Denoiser::Glim] {
+        for denoise in [false, true] {
             let mut scene = TestScene::new(64, hardware_rt);
             scene.config.direct_emission_samples = 1;
             scene.config.direct_light_samples = 1;
             scene.config.indirect_samples = 1;
             scene.config.bounce_count = 2;
             scene.config.indirect_intensity = 1.5;
-            scene.config.preview_settings.denoiser = denoiser;
+            scene.config.preview_settings.denoise = denoise;
             floor(&mut scene, 32);
             let material = Material {
                 emission: Vec3::ONE,
@@ -1523,18 +1519,14 @@ mod tests {
     /// Strips that are a single texel wide in the lightmap, without any space between them. Every second one is below
     /// a plate and nearly dark. All normals are the same.
     /// Returns the first and last texel of each strip.
-    fn collapsed_strips(
-        hardware_rt: bool,
-        samples: u32,
-        denoiser: Denoiser,
-    ) -> (Baked, Vec<[Vec2; 2]>) {
+    fn collapsed_strips(hardware_rt: bool, samples: u32, denoise: bool) -> (Baked, Vec<[Vec2; 2]>) {
         const GAP: f32 = 0.04;
         const SIZE: usize = 256;
         const STRIPS: usize = 1500;
 
         let mut scene = TestScene::new(SIZE, hardware_rt);
         scene.config.direct_emission_samples = samples;
-        scene.config.preview_settings.denoiser = denoiser;
+        scene.config.preview_settings.denoise = denoise;
         scene.config.preview_settings.dilate = true;
         scene.config.lightmap_mode = LightmapMode::NonDirectional;
 
@@ -1597,10 +1589,10 @@ mod tests {
 
     /// Light can't get from one collapsed chart to the ones next to it, even if they are closer together than a texel
     fn lighting_collapsed_denoiser(hardware_rt: bool) {
-        let (reference, strips) = collapsed_strips(hardware_rt, 8192, Denoiser::Off);
+        let (reference, strips) = collapsed_strips(hardware_rt, 8192, false);
         let mut errors = [0.0; 2];
-        for (i, denoiser) in [Denoiser::Off, Denoiser::Glim].into_iter().enumerate() {
-            let (baked, _) = collapsed_strips(hardware_rt, 64, denoiser);
+        for (i, denoise) in [false, true].into_iter().enumerate() {
+            let (baked, _) = collapsed_strips(hardware_rt, 64, denoise);
             let mut lit = 0.0;
             let mut leaked = 0.0;
             let mut error = 0.0;
@@ -1619,9 +1611,9 @@ mod tests {
                     }
                 }
             }
-            println!("{denoiser:?}: lit {lit} leaked {leaked} error {error}");
+            println!("denoise {denoise}: lit {lit} leaked {leaked} error {error}");
             assert!(lit > 0.0);
-            assert!(leaked < lit * 0.002, "{denoiser:?}: {leaked} of {lit}");
+            assert!(leaked < lit * 0.002, "denoise {denoise}: {leaked} of {lit}");
             errors[i] = error;
         }
         // only a few texels to average in each strip, but it still has to be better
@@ -2150,7 +2142,7 @@ mod tests {
 
     const DENOISE_REFERENCE: &str = "temp/denoise_reference.exr";
 
-    /// Error of the denoisers compared with the result of bench_denoise_reference, and an image of each one in temp
+    /// Error with and without the denoiser compared with the result of bench_denoise_reference, and images of both in temp
     #[test]
     #[ignore]
     fn bench_denoise() {
@@ -2172,9 +2164,9 @@ mod tests {
             }
         }
         for (name, samples) in [("default", [64, 512, 512]), ("high", [256, 2048, 2048])] {
-            for denoiser in [Denoiser::Off, Denoiser::Oidn, Denoiser::Glim] {
+            for denoise in [false, true] {
                 let mut scene = interior_scene(true, samples);
-                scene.config.preview_settings.denoiser = denoiser;
+                scene.config.preview_settings.denoise = denoise;
                 scene.config.preview_settings.dilate = true;
                 let resolution = scene.resolution;
                 let baked = scene.bake("denoise");
@@ -2182,9 +2174,9 @@ mod tests {
                 let (_, dark_error) = denoise_error(&baked.diffuse, &dark_reference, resolution);
                 let (fine, coarse) = unevenness(&baked.diffuse, &reference, resolution);
                 println!(
-                    "RESULT {name} {denoiser:?}: error {error:.3}% low frequency {low_error:.3}% in the darkest texels {dark_error:.3}% unevenness {fine:.3}% {coarse:.3}%"
+                    "RESULT {name} denoise {denoise}: error {error:.3}% low frequency {low_error:.3}% in the darkest texels {dark_error:.3}% unevenness {fine:.3}% {coarse:.3}%"
                 );
-                let path = format!("temp/denoise_{name}_{denoiser:?}.png");
+                let path = format!("temp/denoise_{name}_{denoise}.png");
                 save_png(&path, &baked.diffuse, resolution, 0.35 / average);
             }
         }

@@ -26,7 +26,7 @@ https://z3y.github.io/glim
 - [Semi-transparent shadows and Transmission](https://z3y.github.io/glim/additional-renderer-settings.html#transmission) for alpha blended materials
 - Alpha tested (Cutout) materials
 - [UV Packing](https://z3y.github.io/glim/lightmap-groups.html#packing-type) with split charts mode
-- Built-in GPU [denoiser](https://z3y.github.io/glim/lightmap-groups.html#denoiser) or Open Image Denoise 2.0
+- Built-in GPU [denoiser](https://z3y.github.io/glim/lightmap-groups.html#denoiser)
 - [Seam Stitching](https://z3y.github.io/glim/lightmap-groups.html#post-processing) with a least squares solver
 - L2 SH Light Probe Baking
 - [VRC Light Volumes](https://github.com/REDSIM/VRCLightVolumes)
@@ -56,35 +56,6 @@ Make sure to also read [Updating](#updating) ⚠️
 - Download the release https://github.com/z3y/glim/releases
 - Unzip the folder, open the package manager in unity `Window > Package Manager`
 - Click + add package from disk and select the `package.json` from that folder
-
-### Denoiser Setup
-
-Optional, only needed for lightmap groups with Denoiser set to Open Image Denoise. The default Glim denoiser works without installing anything.
-
-#### Windows
-
-1. Download the Windows `.zip` from [https://github.com/RenderKit/oidn/releases](https://github.com/RenderKit/oidn/releases)
-2. Extract it anywhere on your computer (e.g. `C:\oidn`)
-3. Set the `OpenImageDenoise_DIR` environment variable to that extracted folder (the folder containing bin, doc, include, lib):
-   - Press **Start**, type **"environment variables"**, and open **"Edit environment variables for your account"**
-   - Click **New...**
-   - Name: `OpenImageDenoise_DIR`
-   - Value: the path to the extracted folder (e.g. `C:\oidn`)
-   - Click **OK** on all windows
-4. Restart Unity and Unity Hub
-5. After baking the log will show if OIDN loaded properly.
-
-#### Linux
-
-- Fedora Linux: `sudo dnf install oidn`
-- Debian / Ubuntu: `sudo apt install libopenimagedenoise-dev`
-- Arch Linux: `sudo pacman -S openimagedenoise`
-- Alpine Linux: `sudo apk add openimagedenoise`
-- NixOS: `nix-shell -p openimagedenoise`
-
-#### macOS
-
-- `brew install open-image-denoise`
 
 ### Baking
  
