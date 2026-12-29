@@ -206,8 +206,8 @@ pub extern "C" fn app_next_log(ty: *mut LogType, buffer: *mut u8, capacity: u32)
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Denoiser {
     Off = 0,
-    Oidn = 1,
-    Glim = 2,
+    Glim = 1,
+    Oidn = 2,
 }
 
 #[repr(C)]

@@ -26,7 +26,7 @@ https://z3y.github.io/glim
 - [Semi-transparent shadows and Transmission](https://z3y.github.io/glim/additional-renderer-settings.html#transmission) for alpha blended materials
 - Alpha tested (Cutout) materials
 - [UV Packing](https://z3y.github.io/glim/lightmap-groups.html#packing-type) with split charts mode
-- Open Image Denoise 2.0 or a built-in GPU [denoiser](https://z3y.github.io/glim/lightmap-groups.html#denoiser)
+- Built-in GPU [denoiser](https://z3y.github.io/glim/lightmap-groups.html#denoiser) or Open Image Denoise 2.0
 - [Seam Stitching](https://z3y.github.io/glim/lightmap-groups.html#post-processing) with a least squares solver
 - L2 SH Light Probe Baking
 - [VRC Light Volumes](https://github.com/REDSIM/VRCLightVolumes)
@@ -59,6 +59,8 @@ Make sure to also read [Updating](#updating) ⚠️
 
 ### Denoiser Setup
 
+Optional, only needed for lightmap groups with Denoiser set to Open Image Denoise. The default Glim denoiser works without installing anything.
+
 #### Windows
 
 1. Download the Windows `.zip` from [https://github.com/RenderKit/oidn/releases](https://github.com/RenderKit/oidn/releases)
@@ -86,7 +88,6 @@ Make sure to also read [Updating](#updating) ⚠️
 
 ### Baking
  
-- Make sure to setup the denoiser first (otherwise denoising will be skipped)
 - Setup the scene (mark GameObjects as static, generate lightmap uvs etc.)
 - The lightmapper uses regular Unity light components, make sure to set them to baked
 - Menu Item `Tools > Glim > Bake`

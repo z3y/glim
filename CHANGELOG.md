@@ -2,7 +2,7 @@
 
 # Unreleased
 
-- Added a denoiser that runs on the GPU while baking and doesn't need Open Image Denoise. The Denoise toggle of lightmap groups is now a Denoiser option with Off, Open Image Denoise and Glim, existing groups keep their setting (`FormerlySerializedAs`, the enum values match the old bool)
+- Added a denoiser that runs on the GPU while baking and doesn't need Open Image Denoise. The Denoise toggle of lightmap groups is now a Denoiser option with Off, Glim (default) and Open Image Denoise. Existing groups with Denoise enabled switch to Glim, the old bool is read as the enum with `FormerlySerializedAs` and `Glim` is 1. Set it to Open Image Denoise to get the previous result
   - Emission and sky, lights, area lights and all bounces together are denoised separately, each bounce starts from the samples of the previous one. The sum of the first half of the samples is kept too, the difference between both halves is the variance of a texel
   - Non-local means with cross filtered halves (Rousselle et al. 2012) and a weighted linear fit instead of an average (similar to NFOR, Bitterli et al. 2016). A second pass filters the original samples again with weights from the first one, with the local gradient removed before comparing patches, followed by two a-trous passes at step 3 and 1 on the result
   - The patches of a workgroup overlap, so the first pass calculates the distances between texels once for each offset in groupshared memory. Regions without texels and groups without noise are skipped

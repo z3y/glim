@@ -18,12 +18,12 @@ namespace Glim
         SplitCharts = 2,
     }
 
-    // Must match bindings.rs. Off and OpenImageDenoise have the values of the bool this was before.
+    // Must match bindings.rs. This was a bool before, groups that had it enabled use Glim.
     public enum Denoiser : byte
     {
         Off = 0,
-        OpenImageDenoise = 1,
-        Glim = 2,
+        Glim = 1,
+        OpenImageDenoise = 2,
     }
 
     public enum Resolution : uint
@@ -77,14 +77,14 @@ Lightmap compression works in blocks of 4x4 texels, colors of collapsed charts n
         [Tooltip(@"Off:
 Keeps the noise.
 
-Open Image Denoise:
-Denoises the finished lightmap. Has to be installed separately, otherwise it's skipped.
-
 Glim:
 Denoises each light bounce and type of light separately on the GPU while baking, by measuring how much noise there is. Keeps more detail in indirect light and contact shadows, and doesn't mix charts that are next to each other in the lightmap. No installation needed.
+
+Open Image Denoise:
+Denoises the finished lightmap. Has to be installed separately, otherwise it's skipped.
 ")]
         [FormerlySerializedAs("denoise")]
-        public Denoiser denoiser = Denoiser.OpenImageDenoise;
+        public Denoiser denoiser = Denoiser.Glim;
         public bool fixSeams = true;
         public bool dilate = true;
 

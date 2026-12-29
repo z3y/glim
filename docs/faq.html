@@ -29,7 +29,7 @@ Check that:
 ![Lightmap viewer](images/lightmap-viewer.png)
 
 Most bleeding and artifact issues come from the lightmap UVs, not the baker.
-There are still some cases where Open Image Denoise can leak light from high contrast nearby charts. The [Glim denoiser](lightmap-groups.html#denoiser) doesn't have this problem.
+There are still some cases where Open Image Denoise can leak light from high contrast nearby charts. The default [Glim denoiser](lightmap-groups.html#denoiser) doesn't have this problem.
 
 ## Generated lightmap UVs are tiny, stretched or fail to pack
 
@@ -58,7 +58,7 @@ Use a [Discard](lightmap-groups.html#discard) group instead.
 
 ## The lightmaps aren't denoised
 
-Open Image Denoise is installed separately. See [Denoiser Setup](index.html#denoiser-setup), or set the [Denoiser](lightmap-groups.html#denoiser) of the lightmap group to Glim.
+Check that the [Denoiser](lightmap-groups.html#denoiser) of the lightmap group isn't Off. If it's Open Image Denoise, it has to be installed separately, see [Denoiser Setup](index.html#denoiser-setup), or use Glim instead.
 After a bake, the log shows whether OIDN loaded and which device it used.
 Make sure to restart both Unity and Unity Hub after installing.
 

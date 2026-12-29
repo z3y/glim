@@ -29,8 +29,8 @@ Install with the [VRChat Creator Companion](https://z3y.github.io/vpm-package-li
 
 ## Denoiser Setup
 
-Open Image Denoise is installed separately. Without it, bakes still work but denoising is skipped.
-This isn't needed for lightmap groups that use the [Glim denoiser](lightmap-groups.html#denoiser).
+This is optional, the default [Glim denoiser](lightmap-groups.html#denoiser) works without installing anything.
+Open Image Denoise is installed separately and only used by lightmap groups with **Denoiser** set to it. Without it, bakes still work but these groups aren't denoised.
 After a bake, the log shows whether OIDN loaded and which device it used (e.g. CUDA, SYCL, HIP, Metal or CPU).
 
 ### Windows
