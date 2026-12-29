@@ -15,6 +15,7 @@
   - Checker can be drawn over any of them. The squares are calculated from the lightmap UVs multiplied by the lightmap resolution, so they are aligned to the texels and one square is exactly 1, 2, 4, 8 or 16 of them. It's box filtered with the screen space derivatives
   - Centroid switches the lightmap UVs to a `centroid` interpolator, which is evaluated inside of the triangle for partially covered MSAA pixels instead of extrapolated to the pixel center. The derivatives always use the regular one, centroid positions are not evenly spaced
   - The target of the debug view has its own MSAA setting, off by default, it doesn't follow the one of the project
+  - Dither adds interleaved gradient noise of up to half an 8 bit step in sRGB when the target is copied to the Scene view, off by default. Post processing usually does this, but it isn't applied to the debug view
   - Density and stretch use the Jacobian between lightmap texels and the world position from screen space derivatives, stretch is the ratio of its singular values
   - Replacement shaders don't work in SRPs, so renderers are drawn with a command buffer into a separate target before the Scene view camera renders, and copied over it in the overlay queue. Split Charts UVs are read from the vertex streams
 - Added Lightmap Filtering to the Glim Lightmapper, Bilinear by default. Bicubic is for shaders that sample lightmaps with a cubic B-spline, which reads 4x4 texels

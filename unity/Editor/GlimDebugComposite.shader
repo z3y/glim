@@ -22,6 +22,7 @@ Shader "Hidden/Glim/Debug View Composite"
 
             Texture2D _GlimDebugTarget;
             SamplerState sampler_point_clamp;
+            float _GlimDebugDither;
 
             struct Varyings
             {
@@ -40,9 +41,31 @@ Shader "Hidden/Glim/Debug View Composite"
                 return o;
             }
 
+            // Adds up to half of an 8 bit step in each direction, in the space the steps are in
+            float3 Dither(float3 color, float2 pixel)
+            {
+                // interleaved gradient noise, Jimenez 2014
+                float noise = frac(52.9829189 * frac(dot(floor(pixel), float2(0.06711056, 0.00583715))));
+                float offset = (noise - 0.5) / 255.0;
+
+                #ifdef UNITY_COLORSPACE_GAMMA
+                    return max(color + offset, 0.0);
+                #else
+                    // the functions without Exact are approximations and not the inverse of each other
+                    color = float3(LinearToGammaSpaceExact(color.r), LinearToGammaSpaceExact(color.g), LinearToGammaSpaceExact(color.b));
+                    color = max(color + offset, 0.0);
+                    return float3(GammaToLinearSpaceExact(color.r), GammaToLinearSpaceExact(color.g), GammaToLinearSpaceExact(color.b));
+                #endif
+            }
+
             float4 frag(Varyings input) : SV_Target
             {
-                return float4(_GlimDebugTarget.SampleLevel(sampler_point_clamp, input.uv, 0).rgb, 1.0);
+                float3 color = _GlimDebugTarget.SampleLevel(sampler_point_clamp, input.uv, 0).rgb;
+                if (_GlimDebugDither > 0.5)
+                {
+                    color = Dither(color, input.positionCS.xy);
+                }
+                return float4(color, 1.0);
             }
             ENDHLSL
         }

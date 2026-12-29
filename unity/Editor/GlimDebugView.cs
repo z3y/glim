@@ -64,6 +64,7 @@ namespace Glim
         static readonly int TargetDensityId = Shader.PropertyToID("_GlimDebugTargetDensity");
         static readonly int CheckerId = Shader.PropertyToID("_GlimDebugChecker");
         static readonly int CheckerSizeId = Shader.PropertyToID("_GlimDebugCheckerSize");
+        static readonly int DitherId = Shader.PropertyToID("_GlimDebugDither");
         static readonly int TargetId = Shader.PropertyToID("_GlimDebugTarget");
         static readonly int CullId = Shader.PropertyToID("_Cull");
 
@@ -93,6 +94,10 @@ namespace Glim
         /// Samples of the debug view target, 1 is off. Independent of the MSAA settings of the project
         /// </summary>
         public static int Msaa = EditorPrefs.GetInt(PrefPrefix + "Msaa", 1);
+        /// <summary>
+        /// Hides the banding of the 8 bit output
+        /// </summary>
+        public static bool Dither = EditorPrefs.GetBool(PrefPrefix + "Dither", false);
         public static bool Checker = EditorPrefs.GetBool(PrefPrefix + "Checker", true);
         /// <summary>
         /// Width of a square of the checker in texels
@@ -155,6 +160,7 @@ namespace Glim
             EditorPrefs.SetInt(PrefPrefix + "Filtering", (int)Filtering);
             EditorPrefs.SetBool(PrefPrefix + "Centroid", Centroid);
             EditorPrefs.SetInt(PrefPrefix + "Msaa", Msaa);
+            EditorPrefs.SetBool(PrefPrefix + "Dither", Dither);
             EditorPrefs.SetBool(PrefPrefix + "Checker", Checker);
             EditorPrefs.SetInt(PrefPrefix + "CheckerSize", CheckerSize);
             EditorPrefs.SetFloat(PrefPrefix + "Exposure", Exposure);
@@ -317,6 +323,7 @@ namespace Glim
             RenderTexture.active = previous;
 
             _compositeMaterial.SetTexture(TargetId, _target);
+            _compositeMaterial.SetFloat(DitherId, Dither ? 1f : 0f);
             Graphics.DrawMesh(_quad, Matrix4x4.identity, _compositeMaterial, 0, camera, 0, null, false, false, false);
             return true;
         }
@@ -737,6 +744,10 @@ namespace Glim
                 GlimDebugView.Centroid = EditorGUILayout.Toggle(
                     new GUIContent("Centroid", "Centroid interpolation for the lightmap UVs. Without it, partially covered pixels at the edges of triangles can read texels outside of the chart with MSAA"),
                     GlimDebugView.Centroid);
+
+                GlimDebugView.Dither = EditorGUILayout.Toggle(
+                    new GUIContent("Dither", "Adds noise smaller than an 8 bit step to hide banding"),
+                    GlimDebugView.Dither);
 
                 if (LightmapSettings.lightmaps.Length == 0)
                 {
