@@ -11,6 +11,11 @@
   - In a test interior with the default samples (64 direct, 512 emission, 512 indirect) the relative error is 1.0% compared to 2.9% with Open Image Denoise and 4.3% without a denoiser. It's slower, around 0.4s instead of 0.03s for a 1024x1024 lightmap with 4 bounces
 - Open Image Denoise is only loaded if a lightmap group uses it
 
+- Added a Glim Debug draw mode to the Scene view, for Built-in and URP. It shows the lightmap with an exposure, the directional lightmap, shadowmask, lightmap index, texel density, texel stretch and world space vertex normals, with settings in an overlay
+  - Checker can be drawn over any of them. The squares are calculated from the lightmap UVs multiplied by the lightmap resolution, so they are aligned to the texels and one square is exactly 1, 2, 4, 8 or 16 of them. It's box filtered with the screen space derivatives
+  - Centroid switches the lightmap UVs to a `centroid` interpolator, which is evaluated inside of the triangle for partially covered MSAA pixels instead of extrapolated to the pixel center. The derivatives always use the regular one, centroid positions are not evenly spaced
+  - Density and stretch use the Jacobian between lightmap texels and the world position from screen space derivatives, stretch is the ratio of its singular values
+  - Replacement shaders don't work in SRPs, so renderers are drawn with a command buffer into a 4x MSAA target before the Scene view camera renders, and copied over it in the overlay queue. Split Charts UVs are read from the vertex streams
 - Added Lightmap Filtering to the Glim Lightmapper, Bilinear by default. Bicubic is for shaders that sample lightmaps with a cubic B-spline, which reads 4x4 texels
   - The UV packer draws every texel closer than the filter radius to a triangle, 2 instead of 1. The smallest footprint of a chart is `ceil(size) + 3` texels on each axis instead of `ceil(size) + 1`. Collapsed charts keep a margin of 1 texel, the weights next to the center aren't 0 like with bilinear filtering
   - Dilate fills 2 texels around the charts, and the search area of Leak Detection is 1 texel larger in every direction

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Debug View – Glim Docs</title>
+<link rel="stylesheet" href="docs.css">
+<script src="docs.js" defer></script>
+
+<script type="text/markdown">
+# Debug View
+
+Select `Glim > Glim Debug` in the draw mode dropdown of the Scene view to visualize the baked lightmaps. The settings are in an overlay that is shown while the mode is active. It works in Built-In and URP.
+
+| View | Description |
+|:--|:--|
+| Lightmap | The baked lightmap without albedo, with **Exposure** in stops. |
+| Directional | The raw directional lightmap, the dominant direction or L1 depending on the [lightmap mode](main-settings.html#lightmap-mode). |
+| Shadowmask | Each channel is a mixed light, the alpha channel is added as white. |
+| Lightmap Index | A different color for each lightmap. |
+| Texel Density | Texels per unit in world space. Green matches **Target**, blue is at most a quarter of it and red at least 4 times as many. |
+| Texel Stretch | The ratio between the longest and shortest axis of a texel in world space. Green texels are square, red ones are at least 4 times longer on one axis. Collapsed charts are magenta. |
+| Surface | Only the geometry, to see the checker. |
+| Normals | Interpolated world space vertex normals without normal maps. X, Y and Z are red, green and blue, a component of 0 is half intensity. Also shown on renderers without a lightmap. |
+
+- **Checker** draws squares aligned to the lightmap texels over any view. With a **Checker Size** of `1 Texel` every square is exactly one texel of the baked lightmap.
+- **Filtering** samples the texture with Point, Bilinear or Bicubic filtering, independent of the shaders in the scene.
+- **Centroid** interpolates the lightmap UVs with the `centroid` modifier. The debug view uses 4x MSAA, and without it partially covered pixels at the edges of triangles are evaluated at the pixel center, which can be outside of the triangle and read texels outside of the chart. Compare both to see if leaks at the edges come from the interpolation or the lightmap.
+
+Renderers without a lightmap are dark gray in the other views. Post processing isn't applied, and alpha blended materials are drawn as opaque.
+
+</script>
