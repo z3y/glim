@@ -110,7 +110,7 @@ The Built-In pipeline's older falloff: a hyperbolic curve of (distance / Range)Â
         [Tooltip("Only affects bounced light")]
         public uint indirectSamples = 512;
 
-        [Tooltip("Number of indirect light bounces. Each bounce after the first uses half the samples of the previous one")]
+        [Tooltip("Number of indirect light bounces. Every sample traces a path with up to this many bounces")]
         public uint bounces = 5;
 
         [Tooltip(

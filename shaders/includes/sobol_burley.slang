@@ -60,7 +60,7 @@ static const uint DIMENSION_LIGHT_PICK = 3;
 static const uint DIMENSION_TRIANGLE_LIGHT = 4;
 static const uint DIMENSION_PROBE_JITTER_XY = 5;
 static const uint DIMENSION_PROBE_JITTER_Z = 6;
-static const uint DIMENSION_INDIRECT_BOUNCE = 7; // + bounceIndex, keep last
+static const uint DIMENSION_PATH = 7; // see path.slang, keep last
 
 // Only the first two dimensions are used, more of them are padded. The first is just van der Corput.
 float SobolBurleySample1D(uint index, uint dimensionSet, uint seed, uint shuffledIndexMask)

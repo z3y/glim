@@ -3,6 +3,8 @@
 #pragma once
 
 static const uint LIGHT_TREE_INVALID = 0xFFFFFFFF;
+// leaf of a light instead of an emissive triangle
+static const uint LIGHT_TREE_LIGHT_BIT = 1u << 31;
 static const uint LIGHT_TREE_MAX_DEPTH = 128;
 
 struct LightTreeNode
@@ -16,7 +18,7 @@ struct LightTreeNode
     uint left;
     uint right;
     uint parent;
-    uint flags;
+    float range;
 };
 
 LightTreeNode LightTreeLoad(float4 *nodes, uint index)
@@ -36,7 +38,7 @@ LightTreeNode LightTreeLoad(float4 *nodes, uint index)
     n.left = d.x;
     n.right = d.y;
     n.parent = d.z;
-    n.flags = d.w;
+    n.range = asfloat(d.w);
     return n;
 }
 
@@ -60,6 +62,12 @@ float LightTreeSinSubClamped(float sinA, float cosA, float sinB, float cosB)
 
 float LightTreeImportance(LightTreeNode node, float3 p, float3 N, bool hasNormal)
 {
+    float3 outside = max(max(node.bmin - p, p - node.bmax), 0.0);
+    if (dot(outside, outside) > node.range * node.range)
+    {
+        return 0.0;
+    }
+
     float3 c = 0.5 * (node.bmin + node.bmax);
     float3 diag = node.bmax - node.bmin;
     float radiusSq = 0.25 * dot(diag, diag);
@@ -106,9 +114,9 @@ float LightTreeImportance(LightTreeNode node, float3 p, float3 N, bool hasNormal
     return max(importance, 0.0);
 }
 
-bool LightTreeSample(float4 *nodes, float3 p, float3 N, bool hasNormal, float u, out uint primitiveID, out float pmf)
+bool LightTreeSample(float4 *nodes, float3 p, float3 N, bool hasNormal, float u, out uint id, out float pmf)
 {
-    primitiveID = 0;
+    id = 0;
     pmf = 0.0;
 
     LightTreeNode node = LightTreeLoad(nodes, 0);
@@ -119,7 +127,7 @@ bool LightTreeSample(float4 *nodes, float3 p, float3 N, bool hasNormal, float u,
     {
         if (node.right == LIGHT_TREE_INVALID)
         {
-            primitiveID = node.left;
+            id = node.left;
             pmf = prob;
             return true;
         }

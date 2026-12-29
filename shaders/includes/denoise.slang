@@ -14,7 +14,7 @@ struct PushConstants
     LightmapInfo *lightmapsInfo;
     uint2 *texelTriangles;
     // sum of all samples of the term, followed by the directional part
-    float *lightmap;
+    float4 *lightmap;
     // see denoise_state.slang
     uint *state;
     // Four layers with the size of the region, see DENOISE_LAYER
@@ -30,7 +30,7 @@ struct PushConstants
 
     // samples in the first half
     float halfFraction;
-    float outputScale;
+    uint term; // 0 direct, 1 indirect
 
     property uint Pass { get { return dispatch & 0xFF; } }
     // texels outside of the region that are part of the dispatch too
@@ -82,7 +82,7 @@ uint RegionTexel(int2 p)
 // The filtered light is added to the one of the terms before
 void WriteResult(uint index, float3 color)
 {
-    AddState(Push.state, index, uint(DenoiseValue::Result), color * Push.outputScale);
+    AddState(Push.state, index, uint(DenoiseValue::Result), color);
 }
 
 void WriteDirectional(uint index, uint i, float3 value)

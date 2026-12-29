@@ -650,6 +650,8 @@ mod tests {
                 let mut scene = TestScene::new(128, hardware_rt);
                 scene.config.lightmap_mode = mode;
                 scene.config.direct_emission_samples = 16;
+                scene.config.direct_light_samples = 16;
+                scene.config.indirect_samples = 16;
                 scene.config.preview_settings.denoise = denoise;
                 let receiver = floor(&mut scene, 64);
                 let material = Material {
@@ -709,6 +711,8 @@ mod tests {
                 let mut scene = TestScene::new(128, hardware_rt);
                 scene.config.lightmap_mode = LightmapMode::NonDirectional;
                 scene.config.direct_emission_samples = 16;
+                scene.config.direct_light_samples = 16;
+                scene.config.indirect_samples = 16;
                 scene.config.preview_settings.denoise = denoise;
                 let receiver = floor(&mut scene, 64);
                 for normal in &mut scene.normals {
@@ -747,6 +751,8 @@ mod tests {
                 let mut scene = TestScene::new(128, hardware_rt);
                 scene.config.lightmap_mode = LightmapMode::NonDirectional;
                 scene.config.direct_emission_samples = samples;
+                scene.config.direct_light_samples = samples;
+                scene.config.indirect_samples = samples;
                 scene.config.preview_settings.denoise = denoise;
 
                 const SIZE: usize = 64;
@@ -1256,6 +1262,8 @@ mod tests {
             let mut scene = TestScene::new(64, hardware_rt);
             scene.config.coordinate_system = system;
             scene.config.bounce_count = 2;
+            // the two bakes have different noise
+            scene.config.indirect_samples = 512;
             // the second row of cells isn't full, so the lightmap is different upside down
             let white = Material {
                 albedo: 0.8,
@@ -1526,6 +1534,8 @@ mod tests {
 
         let mut scene = TestScene::new(SIZE, hardware_rt);
         scene.config.direct_emission_samples = samples;
+        scene.config.direct_light_samples = samples;
+        scene.config.indirect_samples = samples;
         scene.config.preview_settings.denoise = denoise;
         scene.config.preview_settings.dilate = true;
         scene.config.lightmap_mode = LightmapMode::NonDirectional;
@@ -2189,6 +2199,65 @@ mod tests {
         interior_scene(true, [8192, 65536, 65536]).bake("denoise_reference");
         let path = "temp/denoise_reference_hw/Lightmap-0_Diffuse.exr";
         std::fs::copy(path, DENOISE_REFERENCE).unwrap();
+    }
+
+    /// Difference between the path tracer and DENOISE_REFERENCE, which has to be from the bounce cache, without the
+    /// denoiser. A block of texels is biased if its average differs by a lot more than the noise in it explains.
+    /// Writes the difference to temp, brighter than the cache is red, darker is blue.
+    #[test]
+    #[ignore]
+    fn bench_cache_bias() {
+        const BLOCK: usize = 8;
+        const COUNT: f32 = (BLOCK * BLOCK) as f32;
+        let cache = load_exr(DENOISE_REFERENCE);
+        let scene = interior_scene(true, [1024, 8192, 4096]);
+        let resolution = scene.resolution;
+        let paths = scene.bake("cache_bias").diffuse;
+
+        let cache_average = average(cache.as_flattened()) as f32;
+        let paths_average = average(paths.as_flattened()) as f32;
+        println!("RESULT average: cache {cache_average} paths {paths_average}");
+
+        let mut image = vec![[0.0f32; 3]; cache.len()];
+        for (pixel, (cache, paths)) in image.iter_mut().zip(cache.iter().zip(&paths)) {
+            let difference = (paths[1] - cache[1]) / (cache[1] + cache_average * 0.05);
+            *pixel = [difference.max(0.0), 0.0, (-difference).max(0.0)];
+        }
+
+        // difference, average of the cache, position
+        let mut biased = Vec::new();
+        let mut blocks = 0;
+        'blocks: for block in 0..(resolution / BLOCK) * (resolution / BLOCK) {
+            let x = block % (resolution / BLOCK) * BLOCK;
+            let y = block / (resolution / BLOCK) * BLOCK;
+            let mut light = 0.0;
+            let mut sum = 0.0;
+            let mut sum_squares = 0.0;
+            for v in y..y + BLOCK {
+                for u in x..x + BLOCK {
+                    let i = v * resolution + u;
+                    if cache[i][1] <= 0.0 {
+                        continue 'blocks;
+                    }
+                    let difference = paths[i][1] - cache[i][1];
+                    light += cache[i][1] / COUNT;
+                    sum += difference / COUNT;
+                    sum_squares += difference * difference / COUNT;
+                }
+            }
+            blocks += 1;
+            let noise = ((sum_squares - sum * sum).max(0.0) / COUNT).sqrt();
+            if sum.abs() > noise * 5.0 && sum.abs() > light * 0.01 {
+                biased.push((sum, light, x, y));
+            }
+        }
+        println!("RESULT {} of {blocks} blocks have a bias over 1%", biased.len());
+        biased.sort_unstable_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
+        for (difference, light, x, y) in biased.iter().take(16) {
+            let percent = difference / light * 100.0;
+            println!("RESULT {x} {y}: cache {light:.4} difference {difference:.4} ({percent:.1}%)");
+        }
+        save_png("temp/cache_bias.png", &image, resolution, 5.0);
     }
 
     const REFERENCE: &str = "temp/bench_reference.exr";

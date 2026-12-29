@@ -1,8 +1,8 @@
 #define LIGHTPROBE_SH
 
-#include "includes/compaction.slang"
 #include "includes/core.slang"
 #include "includes/light_tree.slang"
+#include "includes/path.slang"
 #include "includes/sobol_burley.slang"
 
 [[vk::push_constant]]
@@ -18,17 +18,19 @@ struct PushConstants
     uint probeCount;
 
     SHProbeL2 *shProbes;
-    uint mixedStart;
-    uint mixedEnd;
-
-    uint2 *compaction;
-    LightmapInfo *lightmapsInfo;
+    uint bounceCount;
+    uint directionalCount;
+    uint hasPathTree;
+    uint pad;
 
     Light *lights;
-    float *lightmap;
 
     float4 *lightTree;
     uint *primitiveToLeaf;
+
+    // also has the lights
+    float4 *pathTree;
+    uint *pathPrimitiveToLeaf;
 };
 
 [shader("compute")]
@@ -149,8 +151,6 @@ void main(uint3 threadID: SV_DispatchThreadID)
         }
     }
 
-    float *lightmap = Push.lightmap;
-
     Ray ray;
     ray.P = probePosition;
     ray.D = RandomDirectionInSphere(xiBounce);
@@ -186,38 +186,27 @@ void main(uint3 threadID: SV_DispatchThreadID)
                 AccumulateL2(probe, sampleIndex, emission.rgb * weight * 4 * sampleScale, ray.D);
             }
 
-            float3 bounceAlbedo = SampleAlbedo(surface.coords, surface.lightmapGroup).rgb;
+            Path path;
+            path.throughput = SampleAlbedo(surface.coords, surface.lightmapGroup).rgb;
+            path.indexing = indexing;
+            path.vertex = 1;
+            path.SetSurface(hit, surface);
 
-            uint compactIndex = GetCompactedIndex(surface.coords, surface.lightmapGroup, hit.frontFace);
-            if (compactIndex != uint::maxValue)
+            // same number of bounces as light that is reflected by a baked lightmap
+            PathLight light = PathLight::zero();
+            bool alive = PathStep(path, Push.bounceCount + 1, light);
+            // light that arrives at the first surface isn't scaled by the indirect intensity, everything after it is
+            float3 direct = light.indirect;
+            light.indirect = 0.0;
+            while (alive)
             {
-                float3 lightmapDiffuse = float3(lightmap[compactIndex * 3 + 0],
-                                                lightmap[compactIndex * 3 + 1],
-                                                lightmap[compactIndex * 3 + 2]);
-                AccumulateL2(probe, sampleIndex, lightmapDiffuse * bounceAlbedo * 4 * sampleScale, ray.D);
+                alive = PathStep(path, Push.bounceCount + 1, light);
             }
 
-            // handle mixed lights that were not shaded directly
-            // todo spec constant
-            if (true)
+            float3 radiance = direct + light.indirect * INDIRECT_INTENSITY;
+            if (all(isfinite(radiance)))
             {
-                float3 positionWS = RayOffset(surface.P, surface.Ng);
-                float3 normalWS = surface.Ng;
-
-                for (uint lightIndex = Push.mixedStart; lightIndex < Push.mixedEnd; lightIndex++)
-                {
-                    Light light = LoadLight(lights, lightIndex);
-                    if (!light.Mixed())
-                    {
-                        continue;
-                    }
-                    float3 L;
-                    float2 xi = DecorrelateSample2D(xiLight, lightIndex);
-                    float3 current = ShadeLightDirect(light, positionWS, normalWS, xi, throughput, L, false, ShadowTerminator::None());
-                    float NoL = saturate(dot(L, normalWS));
-                    current *= NoL;
-                    AccumulateL2(probe, sampleIndex, current * bounceAlbedo * 4 * sampleScale, ray.D);
-                }
+                AccumulateL2(probe, sampleIndex, radiance * 4 * sampleScale, ray.D);
             }
         }
     }

@@ -31,18 +31,8 @@ fn main() {
     });
 
     shaders.push(Shader {
-        src: "bake_direct_emission.slang".into(),
-        dst: "bake_direct_emission.spv".into(),
-    });
-
-    shaders.push(Shader {
-        src: "bake_direct_light.slang".into(),
-        dst: "bake_direct_light.spv".into(),
-    });
-
-    shaders.push(Shader {
-        src: "bake_indirect.slang".into(),
-        dst: "bake_indirect.spv".into(),
+        src: "bake_lightmap.slang".into(),
+        dst: "bake_lightmap.spv".into(),
     });
 
     shaders.push(Shader {

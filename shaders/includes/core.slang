@@ -642,19 +642,17 @@ void AccumulateL1LightmapIndirect(inout SHProbeL2 previous, float3 color, float3
     }
 }
 
-// Adds a sample to texel (index) of an RGB buffer. Skips invalid ones, a single NaN would stay there forever.
-void AddToTexel(float *texels, uint index, float3 value)
+// Adds a sample to texel (index) of the lightmap, w is unused. The whole float4 is a single aligned load and store. Skips invalid ones, a single NaN would stay there forever.
+void AddToTexel(float4 *texels, uint index, float3 value)
 {
     if (all(isfinite(value)))
     {
-        texels[index * 3 + 0] += value.x;
-        texels[index * 3 + 1] += value.y;
-        texels[index * 3 + 2] += value.z;
+        storeAligned<16>(texels + index, LoadFloat4(texels, index) + float4(value, 0.0));
     }
 }
 
 // Adds the directional part of a sample, stored after the diffuse of all texels
-void AddDirectional(float *lightmap, uint index, uint texelCount, SHProbeL2 sh, float3 dominantDirection, float sampleScale)
+void AddDirectional(float4 *lightmap, uint index, uint texelCount, SHProbeL2 sh, float3 dominantDirection, float sampleScale)
 {
     if (LIGHTMAP_MODE == LightmapMode::CombinedSH)
     {

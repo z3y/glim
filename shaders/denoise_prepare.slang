@@ -31,7 +31,7 @@ void LoadSamples(int2 p)
     }
 
     float3 total = LoadTexel(Push.lightmap, index);
-    float3 firstHalf = LoadState(Push.state, index, uint(DenoiseValue::FirstHalf));
+    float3 firstHalf = LoadState(Push.state, index, uint(DenoiseValue::FirstHalfDirect) + Push.term);
     float3 a = firstHalf / Push.halfFraction;
     float3 b = (total - firstHalf) / (1.0 - Push.halfFraction);
     StoreUInt4(Push.scratch, cell, PackCell(a, max(b, 0.0), 0));

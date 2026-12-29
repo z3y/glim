@@ -7,16 +7,13 @@
 // shares a uint with another texel.
 enum DenoiseValue : uint
 {
-    // sum of the first half of the samples, of all bounces together
-    FirstHalf = 0,
-    // light that the next bounce starts from
-    BounceInput = 1,
-    // the lightmap before the current bounce
-    PreviousBounces = 2,
+    // sum of the first half of the samples of both terms
+    FirstHalfDirect = 0,
+    FirstHalfIndirect = 1,
     // denoised light of all finished terms
-    Result = 3,
+    Result = 2,
     // one or two more with the denoised directional part
-    Directional = 4,
+    Directional = 3,
 };
 
 // f32tof16 needs the shaderFloat16 and shaderInt16 features, these don't
@@ -79,14 +76,12 @@ void AddState(uint *state, uint texel, uint value, float3 color)
     StoreState(state, texel, value, LoadState(state, texel, value) + color);
 }
 
-float3 LoadTexel(float *texels, uint index)
+float3 LoadTexel(float4 *texels, uint index)
 {
-    return float3(texels[index * 3 + 0], texels[index * 3 + 1], texels[index * 3 + 2]);
+    return loadAligned<16>(texels + index).xyz;
 }
 
-void StoreTexel(float *texels, uint index, float3 value)
+void StoreTexel(float4 *texels, uint index, float3 value)
 {
-    texels[index * 3 + 0] = value.x;
-    texels[index * 3 + 1] = value.y;
-    texels[index * 3 + 2] = value.z;
+    storeAligned<16>(texels + index, float4(value, 0.0));
 }

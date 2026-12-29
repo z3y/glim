@@ -1,8 +1,7 @@
 //! Denoises the compacted texels on the GPU while baking, see denoise_filter.slang.
 //!
-//! Every lighting term is accumulated in the lightmap and moved to the denoised result once it's finished. A copy after
-//! the first half of the samples is enough to get two independent results out of it, the difference between them is the
-//! noise. All bounces are denoised together, the noise of one is averaged by the rays of the next one anyway.
+//! Direct and indirect light are accumulated and denoised separately, see bake_lightmap.slang. A copy after the first half
+//! of the samples is enough to get two independent results out of each, the difference between them is the noise.
 
 use ash::vk;
 
@@ -28,7 +27,7 @@ const WIDE_BORDER: u32 = 8;
 const GROUP_SIZE: u32 = 8;
 
 /// Values of each texel in denoise_state.slang without the directional ones, three half floats each
-const STATE_VALUES: u64 = 4;
+const STATE_VALUES: u64 = 3;
 
 // PreparePass
 const LOAD: u32 = 0;
@@ -39,12 +38,18 @@ const COPY: u32 = 4;
 const PATCH: u32 = 5;
 // StatePass
 const SPLIT: u32 = 0;
-const NEXT_BOUNCE: u32 = 1;
-const LOAD_RESULT: u32 = 2;
-const STORE_INPUT: u32 = 3;
+const LOAD_RESULT: u32 = 1;
 // SmoothPass
 const SMOOTH_WIDE: u32 = 0;
 const SMOOTH_LAST: u32 = 1;
+
+/// Must match denoise.slang
+#[repr(u32)]
+#[derive(Clone, Copy, PartialEq)]
+pub enum DenoiseTerm {
+    Direct = 0,
+    Indirect = 1,
+}
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
@@ -67,7 +72,7 @@ struct PushConstants {
     lightmap_group: u32,
 
     half_fraction: f32,
-    output_scale: f32,
+    term: DenoiseTerm,
 }
 
 #[repr(C, align(8))]
@@ -76,8 +81,6 @@ struct StatePushConstants {
     state: vk::DeviceAddress,
     texel_count: u32,
     pass: u32,
-    first_bounce: u32,
-    pad: u32,
 }
 
 /// Front or back faces of a lightmap group
@@ -97,9 +100,10 @@ pub struct GlimDenoiser {
     filter: ComputeShader,
     smooth: ComputeShader,
     state: Buffer,
-    lightmap: vk::Buffer,
     scratch: Buffer,
     layers: Vec<Layer>,
+    /// bytes from the direct to the indirect light in the lightmap
+    indirect_offset: u64,
     push: PushConstants,
 }
 
@@ -188,7 +192,7 @@ impl GlimDenoiser {
             dispatch: 0,
             lightmap_group: 0,
             half_fraction: 0.0,
-            output_scale: 0.0,
+            term: DenoiseTerm::Direct,
         };
         const { assert!(size_of::<PushConstants>() <= 128) };
 
@@ -199,9 +203,9 @@ impl GlimDenoiser {
             filter: load_filter(ShaderName::DenoiseFilter),
             smooth: load_filter(ShaderName::DenoiseSmooth),
             state,
-            lightmap: lightmap.buffer,
             scratch,
             layers,
+            indirect_offset: texel_count as u64 * 16 * (1 + directional_count),
             push,
         })
     }
@@ -216,49 +220,22 @@ impl GlimDenoiser {
         self.scratch.destroy(vk);
     }
 
-    /// See denoise_state.slang, only the input of the bounces is read by other shaders
-    pub fn state_address(&self) -> vk::DeviceAddress {
-        self.state.gpu_address
-    }
-
-    /// Clears the lightmap, call before the first sample of every term
-    pub fn begin(&self, vk: &VulkanContext) {
-        let cmd = vk.begin_single_use_cmd();
-        unsafe {
-            vk.device
-                .cmd_fill_buffer(cmd, self.lightmap, 0, vk::WHOLE_SIZE, 0);
-        }
-        vk.end_single_use_cmd(cmd);
-    }
-
-    /// Call after the first half of the samples of a term, see `half_samples`. For bounces after each one.
-    pub fn split(&self, vk: &VulkanContext, first_bounce: bool) {
-        self.dispatch_state(vk, SPLIT, first_bounce);
-    }
-
-    /// The samples of the finished bounce become the input of the next one
-    pub fn next_bounce(&self, vk: &VulkanContext, first_bounce: bool) {
-        self.dispatch_state(vk, NEXT_BOUNCE, first_bounce);
+    /// Call after the first half of the samples, see `half_samples`
+    pub fn split(&self, vk: &VulkanContext) {
+        self.dispatch_state(vk, SPLIT);
     }
 
     /// Replaces the lightmap with all denoised light
     pub fn load_result(&self, vk: &VulkanContext) {
-        self.dispatch_state(vk, LOAD_RESULT, true);
+        self.dispatch_state(vk, LOAD_RESULT);
     }
 
-    /// The first bounce starts from what is in the lightmap
-    pub fn store_bounce_input(&self, vk: &VulkanContext) {
-        self.dispatch_state(vk, STORE_INPUT, true);
-    }
-
-    fn dispatch_state(&self, vk: &VulkanContext, pass: u32, first_bounce: bool) {
+    fn dispatch_state(&self, vk: &VulkanContext, pass: u32) {
         let push = StatePushConstants {
             lightmap: self.push.lightmap,
             state: self.state.gpu_address,
             texel_count: self.push.texel_count,
             pass,
-            first_bounce: first_bounce as u32,
-            pad: 0,
         };
         let cmd = vk.begin_single_use_cmd();
         unsafe {
@@ -277,12 +254,15 @@ impl GlimDenoiser {
         vk.end_single_use_cmd(cmd);
     }
 
-    /// Denoises the samples in the lightmap and adds them to the result
-    pub fn denoise(&self, app: &Glim, samples: u32, output_scale: f32) {
+    /// Denoises the samples of a term and adds them to the result
+    pub fn denoise(&self, app: &Glim, samples: u32, term: DenoiseTerm) {
         let half = half_samples(samples);
         let mut push = self.push;
+        push.term = term;
+        if term == DenoiseTerm::Indirect {
+            push.lightmap += self.indirect_offset;
+        }
         push.half_fraction = half as f32 / samples as f32;
-        push.output_scale = output_scale;
 
         for layer in &self.layers {
             push.lightmap_group = layer.group | (layer.front_face as u32) << 31;

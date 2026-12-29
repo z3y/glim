@@ -1,9 +1,17 @@
-//! Light tree over emissive triangles, Conty Estevez & Kulla 2018 with a pbrt-v4 style SAOH build.
+//! Light tree over emissive triangles and lights with a position, Conty Estevez & Kulla 2018 with a pbrt-v4 style
+//! SAOH build.
 
 use glam::Vec3;
 use std::f32::consts::{FRAC_PI_2, PI};
 
+use crate::bindings::LightFalloffType;
+use crate::lights::{Light, LightType};
+
 pub const INVALID: u32 = u32::MAX;
+/// Set in the id of a leaf if it's the index of a light instead of a primitive
+pub const LIGHT_BIT: u32 = 1 << 31;
+/// Still finite when squared, shaders don't have to handle infinity correctly
+const UNLIMITED_RANGE: f32 = 1e18;
 const BIN_COUNT: usize = 12;
 /// Past this depth the builder stops evaluating SAOH and splits at the median.
 const MAX_SAOH_DEPTH: u32 = 48;
@@ -86,22 +94,26 @@ impl Cone {
 }
 
 #[derive(Clone, Copy)]
-pub struct LightTriangle {
-    pub primitive_id: u32,
+pub struct LightSource {
+    /// primitive, or a light with LIGHT_BIT
+    pub id: u32,
     bounds: Bounds,
     centroid: Vec3,
     axis: Vec3,
     cos_theta_o: f32,
+    cos_theta_e: f32,
     power: f32,
+    /// Nothing arrives further away from the bounds
+    range: f32,
 }
 
-impl LightTriangle {
-    pub fn new(
+impl LightSource {
+    pub fn triangle(
         primitive_id: u32,
         p: [Vec3; 3],
         radiance_luminance: f32,
         two_sided: bool,
-    ) -> Option<LightTriangle> {
+    ) -> Option<LightSource> {
         // same winding as Surface::Ng, which ShadeTriangleLight uses to decide the emitting side
         let n = (p[1] - p[0]).cross(p[2] - p[0]);
         let len = n.length();
@@ -111,18 +123,83 @@ impl LightTriangle {
             return None;
         }
 
-        Some(LightTriangle {
-            primitive_id,
+        Some(LightSource {
+            id: primitive_id,
             bounds: Bounds::EMPTY.extend(p[0]).extend(p[1]).extend(p[2]),
             centroid: (p[0] + p[1] + p[2]) / 3.0,
             axis: n / len,
             cos_theta_o: if two_sided { -1.0 } else { 1.0 },
+            cos_theta_e: 0.0,
             power,
+            range: UNLIMITED_RANGE,
+        })
+    }
+
+    /// None for directional lights and the ones that don't emit anything. The power has the same scale as the one of
+    /// triangles: ShadeLightDirect returns power * cos / (pi * distance^2) for all of them, without the falloff.
+    pub fn light(index: u32, light: &Light, falloff: LightFalloffType) -> Option<LightSource> {
+        let luminance = light.color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let p = light.position;
+        let axis = light.direction.normalize_or(Vec3::Z);
+
+        let mut extent = Vec3::splat(light.shadow_radius_or_angle.max(0.0));
+        let mut cos_theta_o = -1.0;
+        let mut cos_theta_e = 0.0;
+        let mut range = UNLIMITED_RANGE;
+        let power;
+
+        match light.ty {
+            LightType::Directional => return None,
+            LightType::Point | LightType::Spot => {
+                power = match falloff {
+                    LightFalloffType::InverseSquare => PI * luminance,
+                    // 1 / (1 + 25 * distance^2 / range^2)
+                    _ => PI * luminance * light.range * light.range / 25.0,
+                };
+                range = light.range;
+                if light.ty == LightType::Spot {
+                    // there is no light outside of the cone
+                    cos_theta_o = (light.spot_outer.to_radians() * 0.5).cos();
+                    cos_theta_e = 0.9999;
+                }
+            }
+            LightType::Area | LightType::Disc => {
+                let right = light.up.cross(axis).normalize_or(Vec3::X);
+                let size = light.area_or_cookie_size;
+                let half = match light.ty {
+                    LightType::Area => size * 0.5,
+                    _ => glam::Vec2::splat(size.x),
+                };
+                extent = right.abs() * half.x + light.up.abs() * half.y;
+                cos_theta_o = 1.0;
+                let area = match light.ty {
+                    LightType::Area => size.x * size.y,
+                    _ => PI * size.x * size.x,
+                };
+                power = area * luminance;
+            }
+        }
+        if !(power > 0.0) || !power.is_finite() {
+            return None;
+        }
+
+        Some(LightSource {
+            id: index | LIGHT_BIT,
+            bounds: Bounds {
+                min: p - extent,
+                max: p + extent,
+            },
+            centroid: p,
+            axis,
+            cos_theta_o,
+            cos_theta_e,
+            power,
+            range,
         })
     }
 }
 
-/// Mirrors `LightTreeNode` in light_tree.slang. Leaf: `left` = primitive id, `right` = INVALID.
+/// Mirrors `LightTreeNode` in light_tree.slang. Leaf: `left` = `LightSource::id`, `right` = INVALID.
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LightTreeNode {
@@ -135,7 +212,8 @@ pub struct LightTreeNode {
     pub left: u32,
     pub right: u32,
     pub parent: u32,
-    pub flags: u32,
+    /// largest one of all lights in the node
+    pub range: f32,
 }
 
 const _: () = assert!(size_of::<LightTreeNode>() == 64);
@@ -183,14 +261,14 @@ impl Agg {
         count: 0,
     };
 
-    fn from_triangle(t: &LightTriangle) -> Agg {
+    fn from_source(t: &LightSource) -> Agg {
         Agg {
             bounds: t.bounds,
             cone: Some(Cone {
                 axis: t.axis,
                 cos_o: t.cos_theta_o,
             }),
-            cos_e: 0.0,
+            cos_e: t.cos_theta_e,
             phi: t.power,
             count: 1,
         }
@@ -233,14 +311,14 @@ fn saoh_cost(a: &Agg, bounds: &Bounds, dim: usize) -> f32 {
     a.phi * m_omega(cone.cos_o, a.cos_e) * kr * a.bounds.surface_area()
 }
 
-fn split(tris: &[LightTriangle], order: &mut [u32], depth: u32) -> usize {
+fn split(sources: &[LightSource], order: &mut [u32], depth: u32) -> usize {
     let len = order.len();
     debug_assert!(len >= 2);
 
     let mut bounds = Bounds::EMPTY;
     let mut centroid_bounds = Bounds::EMPTY;
     for &i in order.iter() {
-        let t = &tris[i as usize];
+        let t = &sources[i as usize];
         bounds = bounds.union(t.bounds);
         centroid_bounds = centroid_bounds.extend(t.centroid);
     }
@@ -261,8 +339,8 @@ fn split(tris: &[LightTriangle], order: &mut [u32], depth: u32) -> usize {
 
             let mut bins = [Agg::EMPTY; BIN_COUNT];
             for &i in order.iter() {
-                let t = &tris[i as usize];
-                bins[bin_of(t.centroid[dim], dim)].merge(&Agg::from_triangle(t));
+                let t = &sources[i as usize];
+                bins[bin_of(t.centroid[dim], dim)].merge(&Agg::from_source(t));
             }
 
             let mut left = [Agg::EMPTY; BIN_COUNT];
@@ -293,7 +371,7 @@ fn split(tris: &[LightTriangle], order: &mut [u32], depth: u32) -> usize {
             let mut i = 0;
             let mut j = len;
             while i < j {
-                if bin_of(tris[order[i] as usize].centroid[dim], dim) <= s {
+                if bin_of(sources[order[i] as usize].centroid[dim], dim) <= s {
                     i += 1;
                 } else {
                     j -= 1;
@@ -316,7 +394,7 @@ fn split(tris: &[LightTriangle], order: &mut [u32], depth: u32) -> usize {
     };
     let mid = len / 2;
     order.select_nth_unstable_by(mid, |&a, &b| {
-        tris[a as usize].centroid[axis].total_cmp(&tris[b as usize].centroid[axis])
+        sources[a as usize].centroid[axis].total_cmp(&sources[b as usize].centroid[axis])
     });
     mid
 }
@@ -329,15 +407,10 @@ struct BuildNode {
     parent: u32,
 }
 
-pub fn build(triangles: &[LightTriangle], total_primitive_count: usize) -> LightTree {
-    let n = triangles.len();
+pub fn build(sources: &[LightSource], total_primitive_count: usize) -> LightTree {
+    let n = sources.len();
 
-    let max_id = triangles
-        .iter()
-        .map(|t| t.primitive_id as usize + 1)
-        .max()
-        .unwrap_or(0);
-    let mut primitive_to_leaf = vec![INVALID; total_primitive_count.max(max_id).max(1)];
+    let mut primitive_to_leaf = vec![INVALID; total_primitive_count.max(1)];
 
     if n == 0 {
         return LightTree {
@@ -363,7 +436,7 @@ pub fn build(triangles: &[LightTriangle], total_primitive_count: usize) -> Light
             continue;
         }
 
-        let mid = start + split(triangles, &mut order[start..end], depth);
+        let mid = start + split(sources, &mut order[start..end], depth);
 
         let l = build_nodes.len();
         for (start, end) in [(start, mid), (mid, end)] {
@@ -387,19 +460,21 @@ pub fn build(triangles: &[LightTriangle], total_primitive_count: usize) -> Light
         let b = &build_nodes[i];
 
         nodes[i] = if b.right == INVALID {
-            let t = &triangles[order[b.start] as usize];
-            primitive_to_leaf[t.primitive_id as usize] = i as u32;
+            let t = &sources[order[b.start] as usize];
+            if t.id & LIGHT_BIT == 0 {
+                primitive_to_leaf[t.id as usize] = i as u32;
+            }
             LightTreeNode {
                 bounds_min: t.bounds.min,
                 energy: t.power,
                 bounds_max: t.bounds.max,
                 cos_theta_o: t.cos_theta_o,
                 axis: t.axis,
-                cos_theta_e: 0.0,
-                left: t.primitive_id,
+                cos_theta_e: t.cos_theta_e,
+                left: t.id,
                 right: INVALID,
                 parent: b.parent,
-                flags: 0,
+                range: t.range,
             }
         } else {
             let l = &nodes[b.left as usize];
@@ -416,7 +491,7 @@ pub fn build(triangles: &[LightTriangle], total_primitive_count: usize) -> Light
                 left: b.left,
                 right: b.right,
                 parent: b.parent,
-                flags: 0,
+                range: l.range.max(r.range),
             }
         };
     }
@@ -452,6 +527,11 @@ fn sin_sub_clamped(sin_a: f32, cos_a: f32, sin_b: f32, cos_b: f32) -> f32 {
 
 #[allow(dead_code)]
 pub fn importance(node: &LightTreeNode, p: Vec3, n: Option<Vec3>) -> f32 {
+    let outside = (node.bounds_min - p).max(p - node.bounds_max).max(Vec3::ZERO);
+    if outside.length_squared() > node.range * node.range {
+        return 0.0;
+    }
+
     let c = 0.5 * (node.bounds_min + node.bounds_max);
     let radius_sq = 0.25 * node.bounds().diagonal().length_squared();
 

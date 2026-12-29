@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use glam::{Vec2, Vec3, Vec4, vec3};
+use glam::{Vec2, Vec3, Vec4};
 use rayon::slice::ParallelSliceMut;
 
 use crate::{LightmapGroup, Mesh, bindings::MonoShDecode};
@@ -166,11 +166,8 @@ fn texel_normal(texels: &Texels, texel: usize, mesh: &Mesh) -> Vec3 {
 
 #[inline]
 fn read_vec3(values: &[f32], index: usize) -> Vec3 {
-    vec3(
-        values[index * 3 + 0],
-        values[index * 3 + 1],
-        values[index * 3 + 2],
-    )
+    // texels are stored as float4
+    Vec3::from_slice(&values[index * 4..])
 }
 
 // The functions below write the coverage to w, dilation prefers texels with more of it
