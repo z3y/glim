@@ -106,6 +106,19 @@ It's traversed stochastically by each node's estimated importance (energy, dista
 
 See the [Light Tree](main-settings.html#sampling) setting.
 
+## Coherent Rays
+
+The GPU traces rays in groups, and a group is the fastest when all of its rays visit the same parts of the BVH. Texels normally pick unrelated directions, so even the rays of neighboring texels go to different parts of the scene.
+
+With Coherent Rays only the order of the directions changes. The directions around a texel are split into a grid, with up to one cell for each sample, and all texels trace a ray through the same cell at the same time. Every texel still uses all cells.
+The cell comes from a Sobol point shared by all texels. The position inside the cell is different for each texel: the lower bits of the point are xored with a second Sobol sequence, which keeps the samples of a texel evenly distributed.
+
+It has the largest effect on bounces. The rays of direct emission and the skybox also use it, but shadow rays to lights don't. In a test scene, bounces took around 25% less time with hardware ray tracing and 40% less with the software BVH, or 10% and 17% less for all lightmap and light probe samples together. The noise was about the same.
+
+The first and second half of the samples use different cells, but the same ones in every texel. With only a few samples the denoiser can't tell that apart from lighting, so it's not used with less than 32.
+
+See the [Coherent Rays](main-settings.html#other) setting.
+
 ## Light Probe Deringing
 
 Light probes are stored as L2 spherical harmonics, which ring (overshoot into negative values) around high contrast lighting.

@@ -120,6 +120,7 @@ It doesn't change how lightmaps are sampled, your shaders have to support it. Ke
 | Setting | Default | Description |
 |:--|:--|:--|
 | Hardware Ray Tracing | On | Uses fast hardware accelerated ray tracing with Vulkan's [Ray Query](https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_ray_query.html#_description) if the GPU supports it. Falls back automatically to software [CWBVH](https://research.nvidia.com/publication/2017-07_efficient-incoherent-ray-traversal-gpus-through-compressed-wide-bvhs) ray tracing when it isn't available. |
+| Coherent Rays | On | Texels next to each other trace rays in similar directions at the same time, which is faster, especially with the software BVH. Only affects bounced light, emissive materials and the skybox in lightmaps, not light probes or the preview. Not used with less than 32 samples. See [how it works](technical-details.html#coherent-rays). |
 | Play Bake Completion Sound | Off | Plays a sound when a bake finishes or fails. |
 | Vulkan Device | Automatic | GPU used for baking and the preview. Automatic prefers a discrete GPU with ray query support. If the saved GPU isn't found, Automatic is used. |
 

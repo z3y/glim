@@ -24,6 +24,11 @@
 - Charts larger than the lightmap don't lower the scale of all the others in the UV packer anymore
   - The largest scale was limited by the longest chart, now that axis is squashed to the size of the lightmap
 - The packing scale is now also printed next to the coverage, since its more important than the coverage itself
+- Added a Coherent Rays option, on by default
+  - In a test scene bounces take around 25% less time with hardware ray tracing and 40% less with the software BVH, or 10% and 17% less for all lightmap and light probe samples together
+  - Bounce directions of all texels are in the same cell of a 2^n x 2^n grid in each dispatch, so rays traced at the same time visit similar parts of the BVH. Before, neighboring texels traced unrelated directions
+  - The cell is from a Sobol point shared by all texels, the bits below it are xored with a value for each texel from a second Sobol sequence. This keeps the stratification, so the noise is about the same
+  - Used for bounces, and the emission and skybox rays of direct emission. Not used with less than 32 samples, where the denoiser made the result too dark
 - Fixed Leak Detection moving visible texels next to objects that mix materials with and without double sided GI
 
 # v0.18.0
