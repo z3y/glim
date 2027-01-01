@@ -1,5 +1,9 @@
 # [Glim](https://github.com/z3y/glim)
 
+# Unreleased
+
+- Removed the xatlas lightmap packer integration
+
 # v0.19.0
 
 - Removed Open Image Denoise

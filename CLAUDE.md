@@ -74,4 +74,4 @@ The rest of the asset is edited through `SerializedObject` in `InspectorMode.Deb
 
 ### Unity integration
 
-Optional packages are behind defines from `com.z3y.glim.editor.asmdef`, such as `XATLAS_LIGHTMAP_INCLUDED` and `GLIM_APV`.
+Optional packages are behind defines from `com.z3y.glim.editor.asmdef`, such as `LIGHT_VOLUMES_3` and `GLIM_APV`.

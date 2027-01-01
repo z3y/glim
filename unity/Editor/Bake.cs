@@ -529,14 +529,6 @@ namespace Glim
                     probeCount = _bakeProbesResults.Count,
                 });
 
-#if XATLAS_LIGHTMAP_INCLUDED
-                var packers = GameObject.FindObjectsOfType<z3y.XatlasLightmapPacker>();
-                foreach (var packer in packers)
-                {
-                    packer.OnValidate();
-                }
-#endif
-
                 if (_context.bakeReflectionProbes)
                 {
                     GlimLightmapperEditor.BakeAllReflectionProbesSnapshots(_context.scene, _context.reflectionProbesSuperSampling ? 2 : 1, _context.reflectionProbesSpecular, _context.lightFalloff);
