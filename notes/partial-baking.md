@@ -31,7 +31,11 @@ This is the only one that would be much faster, and the result is wrong:
 
 ### Trace full paths instead of using the cache
 
-Texels no longer depend on each other, so a region can be traced alone. But it has significantly more noise with the same number of samples, which makes every full bake slower to get the same quality. Surfaces outside of the region still keep their old lighting, so the step at the border remains.
+Texels no longer depend on each other, so a region can be traced alone. This was already tried on the `path-tracer` branch (`608976b`), which removes the cache completely, for the light probes too. The results were worse and noisier than with the cache, so it wasn't merged.
+
+It wasn't a naive path tracer. It had next event estimation at every vertex with all local lights in the light tree, MIS with the power heuristic between light samples and hits on emissive triangles, and Russian roulette. Path guiding was also tried there and removed: it helped in a closed interior, but was a net loss in the benchmark scene.
+
+The cache is less noisy because each ray reads the light of a texel that already has the average of all its samples. A path only has a single sample of it at every vertex. Partial baking would make every full bake slower to get the same quality, and surfaces outside of the region would still keep their old lighting, so the step at the border remains.
 
 ## The output is also for the whole scene
 
