@@ -874,6 +874,51 @@ namespace Glim
 
 #endif
 
+        // Bakes the active scene with the settings of the lightmapper. Returns once the scene is exported, the bake itself runs in
+        // the background until IsBaking is false. ReportVersion only changes if it succeeded.
+        public static void Start(GlimLightmapper lightmapper)
+        {
+            var previewSettings = new Bindings.LightmapSettings();
+
+            float w = Mathf.Lerp(8.0f, 2.0f, lightmapper.deringingIntensity);
+            if (!lightmapper.lightProbeDeringing || lightmapper.deringingIntensity <= 0.0f)
+            {
+                w = 0.0f;
+            }
+
+            var config = new Bindings.GlimConfig(
+                Bindings.CoordinateSystem.Unity,
+                lightmapper.directLightSamples,
+                lightmapper.directEmissionSamples,
+                lightmapper.indirectSamples,
+                lightmapper.bounces,
+                false,
+                lightmapper.hardwareRayTracing,
+                0,
+                previewSettings,
+                Vector3.zero,
+                Vector3.zero,
+                lightmapper.lightProbeSamples,
+                lightmapper.lightFalloff,
+                lightmapper.lightTree,
+                lightmapper.lightmapMode,
+                lightmapper.monoSHDecode,
+                SkyboxCapture.AmbientIntensity,
+                lightmapper.indirectMultiplier,
+                w,
+                lightmapper.emissiveMultiplier,
+                lightmapper.ambientOcclusion,
+                lightmapper.ambientOcclusionRange,
+                lightmapper.coverageMaxSamples,
+                lightmapper.coverageMinThreshold,
+                lightmapper.antiAliasing,
+                lightmapper.leakDetection,
+                lightmapper.lightmapFiltering == LightmapFiltering.Bicubic,
+                lightmapper.coherentRays
+            );
+            Start(lightmapper, config);
+        }
+
         public static void Start(GlimLightmapper baker, Bindings.GlimConfig config)
         {
             if (_running)

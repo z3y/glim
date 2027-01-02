@@ -3,6 +3,9 @@
 # Unreleased
 
 - Removed the xatlas lightmap packer integration
+- Added commands for baking from scripts, in an open or batch mode editor, see `notes/commands.md`
+  - They are read from `Library/Glim/request.txt`, and the answer is written to `response.txt` once the bake is done
+  - `Bake.Start` can be called with only the lightmapper, it creates the config from its settings
 
 # v0.19.0
 
